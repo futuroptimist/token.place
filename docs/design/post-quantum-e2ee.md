@@ -40,7 +40,7 @@ sequenceDiagram
 
 | Scenario | What breaks | What does not follow |
 | --- | --- | --- |
-| Someone records application envelopes and can later derive historical RSA private keys | They could unwrap the corresponding AES keys and decrypt captured prompts or replies. Each direction has a different recipient key. | AES-256 need not be broken. An outside observer with only HTTPS packets would first need access to the inner envelope. |
+| Someone records application envelopes and can later derive historical RSA private keys | They could unwrap the corresponding AES keys and decrypt captured prompts or replies. Each direction has a different recipient key. | AES-256 need not be broken. Breaking application RSA alone does not decrypt a recorded TLS session negotiated with independent ECDHE. |
 | Someone steals a single existing private key | They can decrypt captured envelopes addressed to that key. Rotation limits this single-key exposure. | Frequent rotation does not protect envelopes if each matching historical private key can later be derived from its public key. |
 | A relay controls discovery or the delivered client code | The client can be shown a different recipient key or run modified verification logic. Reusing a key within one conversation limits dissemination, not the trust placed in initial selection or replacement. | Switching to a post-quantum KEM alone does not authenticate who owns the selected key or make relay-served JavaScript trustworthy. |
 | The selected compute node or client is compromised | Payload plaintext may be available at that endpoint. | Neither hybrid encryption nor bounded key lifetime prevents an endpoint from retaining plaintext. |
@@ -53,12 +53,23 @@ current lack of authenticated encryption in legacy CBC. See [NIST’s migration
 context](https://csrc.nist.gov/pubs/ir/8547/final). There is no established
 oracle, observed compromise, or measured retention in this source review.
 
+The outer HTTPS connection is a separate layer. An RSA-only break does not
+recover the keys of previously recorded sessions negotiated with ECDHE
+(including sessions with an RSA certificate). A future quantum computer that
+can also break classical (EC)DHE could expose the inner envelopes from recorded
+handshakes and traffic. Whether a given capture stays protected depends on the
+negotiated key exchange; this is not an audit of deployed TLS. See
+[TLS 1.3](https://www.rfc-editor.org/rfc/rfc8446.html#section-1.2) and the NIST
+migration report above.
+
 ```mermaid
 flowchart LR
     A[Recorded application envelope] --> B[Wrapped AES key and payload]
     C[Matching historical RSA private key becomes recoverable] --> D[Historical request or reply can be decrypted]
     B --> D
-    E[Only captured HTTPS packets] --> F[Outer transport still protects the envelope]
+    E[Recorded TLS handshake and traffic] --> F{Does the negotiated key exchange hold?}
+    F -->|Yes| G[Inner envelope stays encrypted by TLS]
+    F -->|No| B
 ```
 
 ## Recommendation

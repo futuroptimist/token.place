@@ -13,10 +13,13 @@ In [the shared encryption code](../../encrypt.py), fresh AES-256 keys protect
 payloads and RSA-2048 protects those keys. The default legacy payload mode is CBC,
 which does not authenticate the ciphertext. The module also supports GCM; that
 does not imply that every caller uses it. The [landing page UI](../../static/chat.js)
-uses CBC for the v1 encrypted chat path. RSA-OAEP with SHA-256 is the main path;
-the [v1 response wrapper](../../api/v1/encryption.py) retains a PKCS#1 v1.5 path
-for browser compatibility. The RSA-wrapped AES key and the AES payload are in the
-same application envelope, not separate exchanges.
+uses CBC for the v1 encrypted chat path. Although the shared helper defaults
+to RSA-OAEP with SHA-256, the active v1 paths use PKCS#1 v1.5 padding for
+browser compatibility. The [compute provider](../../api/v1/compute_provider.py)
+calls [CryptoManager](../../utils/crypto/crypto_manager.py) to wrap the request
+key; the [v1 response wrapper](../../api/v1/encryption.py) wraps the reply key.
+Both explicitly select PKCS#1 v1.5. The RSA-wrapped AES key and the AES payload
+are in the same application envelope, not separate exchanges.
 
 ```mermaid
 sequenceDiagram

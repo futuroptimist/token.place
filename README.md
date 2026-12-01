@@ -236,8 +236,8 @@ See also:
 - **API v1 is non-streaming** for relay/client-server inference paths; return responses only after
   full model generation is complete.
 - **Do not add streaming to API v1** for active relay/client-server paths.
-- **API v2 exists but is incomplete**; do not route runtime traffic through API v2 until API v1 is
-  launched and v0.1.0 is finalized.
+- **API v2 is experimental**. Do not route production integrations to it until its
+  [first supported public release (#1942)](https://github.com/futuroptimist/token.place/issues/1942).
 - **If later sections of this README show API v2 streaming or `/api/v2/chat/completions` examples,
   treat them as experimental/reference-only** and not as approved runtime integration guidance for v0.1.0.
 - **Deprecated legacy relay endpoints**: `/sink`, `/faucet`, `/source`, `/retrieve`,
@@ -316,7 +316,7 @@ just app-deploy app=tokenplace env=staging tag=main-REPLACE_SHORTSHA
 
 - End-to-end encryption powered by RSA and AES
 - Cross-platform Python server and JavaScript client
-- Inline vision analysis for base64 image attachments via the API v2 chat endpoint
+- Experimental API v2 inline vision analysis for base64 image attachments
 - Comprehensive tests and CI via GitHub Actions
 - [AGENTS.md](AGENTS.md) lists repo helpers for LLMs
 - [llms.txt](llms.txt) provides machine-readable context
@@ -324,114 +324,61 @@ just app-deploy app=tokenplace env=staging tag=main-REPLACE_SHORTSHA
 
 ## roadmap
 
-> Canonical migration plan: [docs/roadmap/desktop_compute_node_migration.md](docs/roadmap/desktop_compute_node_migration.md).
+The supported public integration path is [API v1](docs/architecture/api_v1_e2ee_relay.md).
+The [desktop compute-node migration plan](docs/roadmap/desktop_compute_node_migration.md)
+tracks desktop runtime and release work separately.
 
-- [ ] [K-392: CI runtime optimization design](docs/design/ci-runtime-optimization.md)
-- [ ] [K-376: local compute-node safety screening](docs/design/local-compute-safety.md)
-  - Staged design for local pre-inference checks, encrypted refusals, evaluation,
-    and deferred cooldown/report controls; no runtime enforcement implemented.
+### Shipped foundations
 
-- [x] hello world: it literally just echoes your message param back to you
-- [x] find an initial model to support (llama 2 7b chat gguf)
-- [x] download model programmatically on device
-- [x] load the model and successfully run it
-- [x] do inference over HTTP
-- [x] multi-step dialogue
-- [x] relay.py, which passes plaintext requests from client to a server (hardcoded URL, run locally for now) and the response back to the client.
-- [x] end-to-end encrypt communication between server and client with public key cryptography (server generates public/private key pair on init and gives public key to relay, which passes it on to the server [but does not reveal server's IP address])
-  - [x] IP obfuscation
-  - [x] end-to-end encryption (short responses, under 256 bytes of utf-8 encoded text) for client.py
-  - [x] end-to-end encryption for longer responses for client.py
-  - [x] integration test demonstrating the above
-  - [x] Llama 2 -> 3 (7B -> 8B)
-  - [x] end-to-end encryption on landing page (relay.py / GET)
-  - [x] automated browser testing of landing page, preventing regressions of the chat ui
-  - [x] delete old /inference endpoint and everything upstream and downstream that's now unused 💯
-  - [x] simplified crypto utility (CryptoClient) for easy encrypted communication
-- [x] distribute relay.py across multiple machines
-  - [x] Multi-relay failover via `relay.additional_servers` configuration (server auto-rotates backups)
-  - [x] personal gaming PC
-  - [x] raspi k3s pod 💯
-  - [x] once k3s pod is stable, run relay.py only on the cluster
-    - `TOKEN_PLACE_RELAY_CLUSTER_ONLY=1` (or `relay.cluster_only` in `config.json`) disables the
-      localhost fallback and requires at least one upstream from `relay.additional_servers` or
-      the normalised `relay.server_pool`.
-  - [x] optional cloud fallback via Cloudflare
-  - [x] Round-robin sink polling to balance traffic across configured relays
-- [x] OpenAI-compatible API with end-to-end encryption
-  - [x] Models listing endpoint
-  - [x] Chat completions endpoint
-  - [x] Text completions endpoint
-  - [x] Compatibility with standard OpenAI client libraries
-  - [x] Optional encryption for enhanced privacy
-- [x] Comprehensive test suite
-  - [x] Unit tests for core components
-  - [x] API integration tests
-  - [x] End-to-end tests with mock LLM
-  - [x] Support for testing with real LLM models
-  - [x] GitHub Actions CI for automated tests
-  - [x] CI caching for faster dependency installs
-- [x] API v1 with at least 1 model supported and available
-- [x] landing page chat UI integrated with API v1
-- [x] use best available llama family model that can run on an RTX 4090
-- [x] [DSPACE](https://github.com/democratizedspace/dspace) (first 1st party integration) uses API v1 for dChat
-  - [x] Added compatibility aliases (including `gpt-5-chat-latest`) so dChat can target
-        token.place without code changes
-  - [x] Integration test verifies the OpenAI client flow through `/api/v1/chat/completions`
-- [x] set up production k3s raspberry pi pod running relay.py
-  - [x] server.py stays on personal gaming PC
-  - [x] potential cloud fallback node via Cloudflare
-- [x] allow participation from other server.pys
-  - [x] (Historical legacy) Relay invitation tokens for deprecated `/sink` and `/source` compatibility flows
-  - [x] split relay/server python dependencies to reduce installation toil for relay-only nodes
-- [x] API v2 with at least 10 models supported and available
-  - [x] Catalogue exposes Llama 3, Mixtral, Phi-3, Mistral Nemo, and Qwen2.5 variants
-  - [x] Dedicated Flask blueprint in `api/v2/routes.py`
-  - [x] Streaming response support for faster UI feedback (`api/v2/routes.py`)
-  - [x] Function/tool calling support via Machine Conversation Protocol (MCP) (`api/v2/routes.py`)
-  - [x] Multi-modal support (text + images input)
-    - [x] Structured chat content is flattened for llama.cpp compatibility while inline images
-      continue to receive automatic analysis summaries.
-  - [x] Local image generation support (deterministic placeholder renderer via Pillow)
-    - [x] `/api/v1/images/generations` endpoint for offline-friendly PNG output
-  - [x] Vision model support (inline analysis for base64-encoded images)
-  - [x] Fine-tuned models and model adapter support
-- [x] Performance optimizations
-  - [x] Token streaming between client/server for faster responses
-  - [x] GPU memory guardrails for multi-model hosting (auto CPU fallback when VRAM is tight)
-  - [x] Cached decoded client public keys to avoid repeated base64 work during encryption
-  - [x] Batched inference for relay servers with multiple connected clients
-  - [x] Cached RSA private key deserialization to eliminate redundant parsing during decrypt
-- [x] Advanced security features
-  - [x] Zero-trust relay challenge/response hardening
-  - [x] Rate limiting and quota enforcement 💯
-- [x] Enhanced encryption options for model weights and inference data
-  - [x] Optional AES-GCM mode with associated data for protecting weights and inference payloads
-  - [x] Key rotation for relay and server certificates
-- [x] Signed relay binaries for client verification
-- [x] Optional content moderation hooks
-- [x] External security review of protocol and code
-  - [x] Automated Bandit security scanning integrated into the pytest suite to block medium/high severity regressions
-  - [x] Enforced a minimum 2048-bit RSA key size for server key generation
-- [x] Community features
-  - [x] Server provider directory/registry
-  - [x] Model leaderboard based on community feedback
-  - [x] Contribution system for donating compute resources
-  - [x] Contribution summary endpoint for maintainers
+- API v1 encrypted distributed inference and landing-page chat, with regression coverage
+  for the Python client and browser UI.
+- API v1 integration with [DSPACE](https://github.com/democratizedspace/dspace).
+- Raspberry Pi relay deployment, multi-relay compute-node configuration, and
+  automated unit, integration, and browser tests.
+
+### API v2 prototype and public launch
+
+Code on `main` includes v2 catalogue, streaming, tool-calling, and multimodal
+experiments. These are prototypes, not a supported production integration contract.
+The first supported public release is tracked separately:
+
+- [ ] [Launch API v2 (#1942)](https://github.com/futuroptimist/token.place/issues/1942):
+  define the supported contract, validate core clients and compute nodes, and document
+  the DSPACE migration. API v1 stays the public integration path until that launch.
+
+### Follow-ons
+
+- [ ] [Post-quantum protocol rollout (#1940)](https://github.com/futuroptimist/token.place/issues/1940):
+  track interoperability, independent review, and migration to the reviewed protocol.
+  Any security requirements for the initial v2 release belong in the launch tracker.
+- [ ] [npm SDK and CLI (#1264)](https://github.com/futuroptimist/token.place/issues/1264):
+  after the initial v2 release, ship a JS/TS client and a CLI targeting
+  `npx tokenplace -m "Hi LLM!"` without a token.place account or API key.
+- [ ] [Swift and Kotlin clients (#1943)](https://github.com/futuroptimist/token.place/issues/1943):
+  plan native interoperability without making native SDK releases a v2 launch requirement.
+- [ ] [Conversation caching design (#1568)](https://github.com/futuroptimist/token.place/issues/1568)
+  and [implementation (#1293)](https://github.com/futuroptimist/token.place/issues/1293):
+  after v2 launches, use sticky routing for cache reuse with explicit, client-driven
+  context replay if the node goes away.
+- [ ] [Tier-aware streaming (#1296)](https://github.com/futuroptimist/token.place/issues/1296):
+  a follow-on, separate from the initial v2 contract.
+- [ ] [Opt-in desktop localhost relay (#1941)](https://github.com/futuroptimist/token.place/issues/1941):
+  let the desktop app host a local relay alongside inference without exposing it by default.
+- [ ] [Local compute-node safety screening (#1944)](https://github.com/futuroptimist/token.place/issues/1944):
+  evaluate local pre-inference checks and encrypted refusals.
+- [ ] [CI runtime improvements (#1945)](https://github.com/futuroptimist/token.place/issues/1945):
+  shorten feedback loops without weakening validation.
 
 ## streaming usage
 
-token.place supports server-sent events (sse) for plaintext requests starting with the api v2
-chat completions endpoints. when the `stream` flag is set to `true`, the
-`/api/v2/chat/completions` and `/v2/chat/completions` routes emit incremental chunks that match
-openai's event format so existing clients can subscribe without code changes.
+**Prototype only.** The examples below are for local API v2 development and do not
+describe a supported public integration. Follow [#1942](https://github.com/futuroptimist/token.place/issues/1942)
+for launch status.
 
-> ✅ encrypted chat payloads now stream encrypted chunks when you call the
-> `/api/v2/chat/completions` endpoint with `encrypted=true` alongside
-> `stream=true`.
-> ❌ api v1 chat endpoints remain json-only; requests that include `stream=true`
-> return an error. use `/api/v2/chat/completions` (or `/v2/chat/completions`)
-> for server-sent events.
+The prototype `/api/v2/chat/completions` and `/v2/chat/completions` routes demonstrate
+server-sent events (SSE): incremental chunks sent over one open HTTP response.
+Encrypted prototype requests can also use `encrypted=true` with `stream=true`.
+Supported API v1 chat endpoints remain non-streaming.
 
 Encrypted streaming events use the same OpenAI-style `chat.completion.chunk`
 payloads as plaintext responses, but each SSE data line contains an envelope
@@ -962,7 +909,9 @@ Always stylize the project name as lowercase `token.place` (not Title case "Toke
 
 The token.place API is designed to be compatible with the OpenAI API format, making it easy to integrate with existing applications that use OpenAI's services.
 
-API v2 extends the surface with adapter-aware metadata. Fine-tuned variants such as
+**API v2 is a prototype, not a supported public API.** Follow
+[#1942](https://github.com/futuroptimist/token.place/issues/1942) for the initial public release.
+The prototype explores adapter-aware metadata. Fine-tuned variants such as
 `llama-3-8b-instruct:alignment` inherit the base weights and automatically prepend their
 alignment charter as a system prompt. OpenAI SDKs can opt into domain-specific behaviour by
 selecting the derived model ID. The curated v2 catalogue, including deployment notes for
@@ -1015,7 +964,7 @@ Returns a list of available models.
 > **API v1 catalogue**: token.place intentionally restricts `/api/v1/models` to the
 > `llama-3-8b-instruct` base model (backed by the Meta Llama 3.1 8B Q4_K_M weights) and its safety-tuned
 > `llama-3-8b-instruct:alignment` adapter. The broader RTX 4090-ready line-up
-> lives behind `/api/v2/models`.
+> appears in the experimental `/api/v2/models` catalogue.
 
 #### Get Model
 ```

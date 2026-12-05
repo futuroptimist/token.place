@@ -9,10 +9,20 @@ Distributed relay traffic is relay-blind E2EE: relay-owned state and logs contai
 - `POST /api/v1/relay/servers/register`
 - `POST /api/v1/relay/servers/unregister`
 - `POST /api/v1/relay/servers/poll`
-- `GET /api/v1/relay/servers/next`
+- `GET /api/v1/relay/servers/next` (existing callers)
+- `POST /api/v1/relay/servers/next` (body-based reservation)
 - `POST /api/v1/relay/requests`
 - `POST /api/v1/relay/responses`
 - `POST /api/v1/relay/responses/retrieve`
+
+## Body-based reservation
+
+For new integrations, POST JSON with `client_public_key`, `request_id`, and
+`cancel_token`, plus optional `model` and `context_tier`. Do not put cancellation
+proofs in URLs. Encrypt to the selected public key and submit the same request
+identity and cancellation proof with the returned reservation token, deadline,
+resolved model, and requested tier. Keep these credentials out of logs and
+persisted telemetry. POST uses the same scheduler and admission checks as GET.
 
 ## Deprecated legacy routes
 

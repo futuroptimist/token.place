@@ -1162,3 +1162,67 @@ def test_availability_metrics_are_fixed_bounded_and_probe_is_quota_safe(monkeypa
         if line.startswith("tokenplace_relay_chat_availability_state{")
     }
     assert observed == set(relay.AVAILABILITY_STATE_ENUM)
+
+
+def test_post_selection_binds_encrypted_submission():
+    relay._reset_api_v1_relay_state_store()
+    client = relay.app.test_client()
+    node = "fixture-post-selection-node"
+    identity = {
+        "client_public_key": "fixture-post-selection-client",
+        "request_id": "fixture-post-selection-id",
+        "cancel_token": "fixture-post-selection-proof",
+    }
+    registration = client.post("/api/v1/relay/servers/register", json={
+        "server_public_key": node,
+        "capabilities": {
+            "supported_model_ids": ["qwen3-8b-instruct"],
+            "active_context_tier": "8k-fast",
+            "maximum_total_context_tokens": 8192,
+            "default_output_token_reservation": 1024,
+            "maximum_output_tokens": 1024,
+            "max_concurrency": 1,
+        },
+    })
+    assert registration.status_code == 200
+    selected = client.post("/api/v1/relay/servers/next", json={
+        **identity, "model": "qwen3-8b-instruct", "context_tier": "8k-fast",
+    })
+    assert selected.status_code == 200
+    assert selected.headers["Cache-Control"] == "no-store"
+    assert identity["cancel_token"] not in selected.get_data(as_text=True)
+    reservation = selected.get_json()
+    accepted = client.post("/api/v1/relay/requests", json={
+        **identity,
+        "server_public_key": reservation["server_public_key"],
+        "reservation_token": reservation["reservation_token"],
+        "request_deadline_epoch": reservation["request_deadline_epoch"],
+        "requested_model": reservation["resolved_model"],
+        "requested_context_tier": reservation["requested_context_tier"],
+        "protocol": "tokenplace_api_v1_relay_e2ee",
+        "version": 1,
+        "ciphertext": "fixture-ciphertext",
+        "cipherkey": "fixture-cipherkey",
+        "iv": "fixture-iv",
+    })
+    assert accepted.status_code == 200
+    assert reservation["server_public_key"] == node
+    assert accepted.get_json()["retrieval_credential"] == reservation["reservation_token"]
+
+
+@pytest.mark.parametrize(("suffix", "patch"), [
+    ("", {"cancel_token": ""}),
+    ("", {"context_tier": []}),
+    ("", {"messages": []}),
+    ("?model=qwen3-8b-instruct", {}),
+])
+def test_post_selection_rejects_invalid_input(suffix, patch):
+    client = relay.app.test_client()
+    response = client.post("/api/v1/relay/servers/next" + suffix, json={
+        "client_public_key": "fixture-client",
+        "request_id": "fixture-request",
+        "cancel_token": "fixture-proof",
+        **patch,
+    })
+    assert response.status_code == 400
+    assert response.get_json()["error"]["code"] == "invalid_reservation_input"

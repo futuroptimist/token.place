@@ -2781,17 +2781,40 @@ def next_server():
     return _select_next_server_payload()
 
 
-@app.route('/api/v1/relay/servers/next', methods=['GET'])
+@app.route('/api/v1/relay/servers/next', methods=['GET', 'POST'])
 def api_v1_relay_servers_next():
     """Atomically select and reserve an API-v1 compute node."""
-    requested_model = (request.args.get("model") or DEFAULT_MODEL_IDS[0]).strip().lower()
+    selection_input = request.args
+    if request.method == "POST":
+        # POST binds an explicit identity without exposing its cancellation proof in a URL.
+        # Keep the compatibility GET behavior unchanged for existing clients.
+        request.max_content_length = 16 * 1024
+        selection_input = request.get_json(silent=True)
+        required = {"client_public_key": 8192, "request_id": 8192, "cancel_token": 1024}
+        optional = {"model": 256, "context_tier": 32}
+        allowed = required | optional
+        if (
+            request.query_string
+            or not isinstance(selection_input, dict)
+            or not required.keys() <= selection_input.keys() <= allowed.keys()
+            or any(
+                not isinstance(value, str)
+                or not value.isascii()
+                or not value.strip()
+                or len(value) > allowed[name]
+                for name, value in selection_input.items()
+            )
+        ):
+            return jsonify({'error': {'message': 'Invalid reservation input',
+                                      'code': 'invalid_reservation_input'}}), 400
+    requested_model = (selection_input.get("model") or DEFAULT_MODEL_IDS[0]).strip().lower()
     canonical_model = MODEL_ALIASES.get(requested_model, requested_model)
-    tier = (request.args.get("context_tier") or DEFAULT_CONTEXT_TIER).strip()
+    tier = (selection_input.get("context_tier") or DEFAULT_CONTEXT_TIER).strip()
     if tier not in CONTEXT_TIER_ORDER:
         return jsonify({'error': {'message': 'Unsupported context_tier', 'code': 'invalid_context_tier'}}), 400
-    client_key = request.args.get("client_public_key") or f"selection-{secrets.token_hex(16)}"
-    request_id = request.args.get("request_id") or f"selection-{secrets.token_hex(16)}"
-    cancel_token = request.args.get("cancel_token") or secrets.token_hex(32)
+    client_key = selection_input.get("client_public_key") or f"selection-{secrets.token_hex(16)}"
+    request_id = selection_input.get("request_id") or f"selection-{secrets.token_hex(16)}"
+    cancel_token = selection_input.get("cancel_token") or secrets.token_hex(32)
     deadline = time.time() + _api_v1_request_deadline_seconds()
     try:
         with _admission_gate():
@@ -2805,7 +2828,7 @@ def api_v1_relay_servers_next():
             raise RelayStateNoCapacity("no scheduler capacity")
         # Compatibility-only discovery has no usable proof; callers that intend
         # to dispatch must bind an identity and retain the returned reservation.
-        compatibility_selection = not request.args.get("client_public_key") or not request.args.get("request_id")
+        compatibility_selection = not selection_input.get("client_public_key") or not selection_input.get("request_id")
         if compatibility_selection:
             _api_v1_store().cancel_or_expire_request(client_key, request_id, cancel_token)
         caps = registration.capabilities
@@ -2825,7 +2848,7 @@ def api_v1_relay_servers_next():
         if result.reservation_token is not None and not compatibility_selection:
             payload['reservation_token'] = result.reservation_token
             payload['request_deadline_epoch'] = result.request_deadline_epoch
-        return jsonify(payload), 200
+        return jsonify(payload), 200, {"Cache-Control": "no-store"}
     except RelayStateNoCapacity:
         code = 'no_registered_compute_nodes' if not _api_v1_store().list() else 'no_available_capacity'
         return jsonify({'error': {'message': 'No compatible compute node is available', 'code': code}}), 503

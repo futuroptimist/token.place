@@ -2788,10 +2788,20 @@ def api_v1_relay_servers_next():
     if request.method == "POST":
         # POST binds an explicit identity without exposing its cancellation proof in a URL.
         # Keep the compatibility GET behavior unchanged for existing clients.
-        request.max_content_length = 16 * 1024
-        selection_input = request.get_json(silent=True)
+        limit = 16 * 1024
+        # Read one extra byte so a terminated stream with trailing whitespace
+        # cannot be accepted merely because the bounded prefix is valid JSON.
+        request.max_content_length = limit + 1
+        raw = request.stream.read(limit + 1)
+        if len(raw) > limit:
+            return jsonify({'error': {'message': 'Reservation input too large',
+                                      'code': 'reservation_input_too_large'}}), 413
+        try:
+            selection_input = app.json.loads(raw) if request.is_json else None
+        except (ValueError, UnicodeError):
+            selection_input = None
         required = {"client_public_key": 8192, "request_id": 8192, "cancel_token": 1024}
-        optional = {"model": 256, "context_tier": 32}
+        optional = {"model": 128, "context_tier": 32}
         allowed = required | optional
         if (
             request.query_string

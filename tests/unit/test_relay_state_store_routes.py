@@ -1213,6 +1213,7 @@ def test_post_selection_binds_encrypted_submission():
 @pytest.mark.parametrize(("suffix", "patch"), [
     ("", {"cancel_token": ""}),
     ("", {"context_tier": []}),
+    ("", {"model": "m" * (relay.RelayStateStoreConfig("fixture").max_model_id_bytes + 1)}),
     ("", {"messages": []}),
     ("?model=qwen3-8b-instruct", {}),
 ])
@@ -1226,3 +1227,26 @@ def test_post_selection_rejects_invalid_input(suffix, patch):
     })
     assert response.status_code == 400
     assert response.get_json()["error"]["code"] == "invalid_reservation_input"
+
+@pytest.mark.parametrize("stream_without_length", [False, True])
+def test_post_selection_bounds_json_body_before_admission(monkeypatch, stream_without_length):
+    store = Mock()
+    monkeypatch.setattr(relay, "_api_v1_store", lambda: store)
+    data = json.dumps({
+        "client_public_key": "fixture-client",
+        "request_id": "fixture-request",
+        "cancel_token": "fixture-proof",
+        "model": "qwen3-8b-instruct",
+    }).encode() + b" " * (16 * 1024)
+    overrides = (
+        {"wsgi.input_terminated": True, "CONTENT_LENGTH": ""}
+        if stream_without_length else {}
+    )
+    response = relay.app.test_client().post(
+        "/api/v1/relay/servers/next",
+        data=data,
+        content_type="application/json",
+        environ_overrides=overrides,
+    )
+    assert response.status_code == 413
+    store.select_and_reserve.assert_not_called()

@@ -30,6 +30,7 @@ PUBLIC_CLIENT_ROUTES = {
     ("GET", "/api/v1/relay/server-nodes"),
     ("POST", "/api/v1/relay/unregister"),
     ("GET", "/api/v1/relay/servers/next"),
+    ("POST", "/api/v1/relay/servers/next"),
     ("POST", "/api/v1/relay/requests"),
     ("POST", "/api/v1/relay/responses/retrieve"),
 }

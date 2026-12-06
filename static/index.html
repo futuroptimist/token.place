@@ -783,6 +783,11 @@
         </div>
 
         <div class="api-endpoint">
+            <h3><span class="api-method method-post">POST</span> <span class="api-path">/api/v1/relay/servers/next</span></h3>
+            <p>Reserves a compatible node for an encrypted request. Send the client public key, request ID, and cancellation proof in JSON, optionally with a model and context tier. Keep proofs out of URLs and use the returned reservation and deadline when submitting the ciphertext.</p>
+        </div>
+
+        <div class="api-endpoint">
             <h3><span class="api-method method-post">POST</span> <span class="api-path">/api/v1/relay/requests</span></h3>
             <p>Queues a ciphertext envelope for a selected compute node. Relay-owned state remains ciphertext-only plus safe routing metadata.</p>
             <p><strong>Ciphertext Envelope:</strong></p>

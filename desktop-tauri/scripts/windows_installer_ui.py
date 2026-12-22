@@ -1,5 +1,18 @@
 """Pure page-readiness policy for the disposable Windows UI harness."""
 
+def nsis_directory_edit_action(control, *, uninstaller, attempted, original, destination):
+    """A write attempt is not proof; keep polling the same control for the exact path."""
+    if (uninstaller or control["class"] != "Edit" or control["id"] != 1019
+            or not control["visible"] or not control["enabled"]):
+        return None
+    value = control["text"].rstrip("\\")
+    if value == original.rstrip("\\"):
+        return "write"
+    if control["hwnd"] in attempted and value == destination.rstrip("\\"):
+        return "confirm"
+    return None
+
+
 def nsis_ui_action(controls, *, uninstaller, fresh, directory_selected, owner_observed, selected_uninstall, sent):
     """Plan one notification only after the expected page is fully available."""
     active = [item for item in controls if item["visible"] and item["enabled"]]

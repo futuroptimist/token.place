@@ -506,9 +506,9 @@ def test_run_all_tests_real_guardrail_requires_importable_llama_cpp_runtime() ->
     runner = Path("run_all_tests.sh").read_text(encoding="utf-8")
 
     assert "llama_cpp_runtime_available()" in runner
-    assert 'importlib.util.find_spec("llama_cpp")' in runner
-    assert 'Path.cwd() / "llama_cpp.py"' in runner
-    assert "origin != repo_shim" in runner
+    assert '"$PYTHON_CMD" -I -' in runner
+    assert "from llama_cpp import llama_cpp" in runner
+    assert "llama_cpp.llama_backend_init()" in runner
     assert "&& llama_cpp_runtime_available" in runner
     assert "real llama_cpp runtime is not importable" in runner
 

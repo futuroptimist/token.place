@@ -2,7 +2,9 @@
 
 import os
 from pathlib import Path
+import shlex
 import subprocess
+import sys
 
 RUNNER = Path(__file__).resolve().parents[2] / "run_all_tests.sh"
 
@@ -16,7 +18,7 @@ def _fixture(root):
             """#!/bin/bash
 case "${0##*/}:$*" in
   "python:-m playwright --version") exit 1 ;;
-  "python:-") cat >/dev/null; exit "${NATIVE_RESULT:-0}" ;;
+  "python:-I -") cat >/dev/null; exit "${NATIVE_RESULT:-0}" ;;
 esac
 echo "${0##*/}:$*" >> "$RECEIPT"
 [ -z "${FAIL_PATTERN:-}" ] || [[ "$*" != *"$FAIL_PATTERN"* ]]
@@ -81,5 +83,47 @@ def test_shards_fail_closed(tmp_path):
         tmp_path, bins, "remaining", TOKENPLACE_REQUIRE_REAL_E2E="1", NATIVE_RESULT="1"
     )
     assert unit.returncode == remaining.returncode == missing.returncode == 1
-    assert "guardrail prerequisites are missing" in missing.stderr
+    assert "native runtime is not importable" in missing.stderr
+    model_missing, _ = _run(
+        tmp_path, bins, "remaining", TOKENPLACE_REQUIRE_REAL_E2E="1",
+        TOKENPLACE_REAL_E2E_MODEL_PATH=str(tmp_path / "absent.gguf"),
+    )
+    assert model_missing.returncode == 1
+    assert "GGUF model is missing" in model_missing.stderr
     assert not any("landing_chat_real_inference_with_desktop_bridge_api_v1" in line for line in calls)
+
+
+def test_native_probe_ignores_checkout_and_pythonpath_shims(tmp_path):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "llama_cpp.py").write_text(
+        "raise RuntimeError('repository shim was imported')", encoding="utf-8"
+    )
+    injected = tmp_path / "injected"
+    injected.mkdir()
+    (injected / "llama_cpp.py").write_text(
+        "raise RuntimeError('PYTHONPATH shim was imported')", encoding="utf-8"
+    )
+    # -S suppresses site packages so this is the absent-runtime test even
+    # when the parent test suite uses a correctly provisioned CI venv.
+    launcher = tmp_path / "python-without-site"
+    launcher.write_text(
+        f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -S "$@"\n', encoding="utf-8"
+    )
+    launcher.chmod(0o755)
+    function = RUNNER.read_text().split("llama_cpp_runtime_available() {", 1)[1].split(
+        "\n}\n", 1
+    )[0]
+    result = subprocess.run(
+        ["bash", "-c", 'PYTHON_CMD="$1"; probe() {' + function + '\n}; probe', "probe",
+         str(launcher)],
+        cwd=checkout,
+        env={**os.environ, "PYTHONPATH": str(injected)},
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "ModuleNotFoundError" in result.stderr
+    assert "shim was imported" not in result.stderr

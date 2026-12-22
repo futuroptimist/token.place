@@ -144,16 +144,12 @@ if [ -n "${TOKENPLACE_REAL_E2E_MODEL_PATH:-}" ]; then
 fi
 
 llama_cpp_runtime_available() {
-    "$PYTHON_CMD" - <<'PY'
-import importlib.util
-from pathlib import Path
-import sys
+    # Ignore the checkout's tracked shim and caller-supplied module paths.
+    # Import and initialize the installed backend, not merely its module spec.
+    "$PYTHON_CMD" -I - <<'PY'
+from llama_cpp import llama_cpp
 
-spec = importlib.util.find_spec("llama_cpp")
-origin = Path(getattr(spec, "origin", "") or "").resolve() if spec else None
-repo_shim = (Path.cwd() / "llama_cpp.py").resolve()
-
-sys.exit(0 if origin is not None and origin != repo_shim else 1)
+llama_cpp.llama_backend_init()
 PY
 }
 
@@ -240,7 +236,11 @@ if [ "$SUITE" != unit ]; then
             "RUN_RELAY_REGISTRATION_TESTS=1 $PYTHON_CMD -m pytest tests/e2e/test_ui.py -v -k 'landing_chat_real_inference_with_desktop_bridge_api_v1' $COVERAGE_ARGS" \
             "Verifying browser -> relay/API v1 -> desktop bridge runtime with non-streaming guardrails"
     elif [ "${TOKENPLACE_REQUIRE_REAL_E2E:-0}" = 1 ]; then
-        echo "Required real desktop-bridge guardrail prerequisites are missing" >&2
+        if [ -z "${TOKENPLACE_REAL_E2E_MODEL_PATH:-}" ] || [ ! -f "$TOKENPLACE_REAL_E2E_MODEL_PATH" ]; then
+            echo "Required real desktop-bridge GGUF model is missing" >&2
+        else
+            echo "Required real desktop-bridge native runtime is not importable" >&2
+        fi
         exit 1
     elif [ -n "${TOKENPLACE_REAL_E2E_MODEL_PATH:-}" ] && [ -f "${TOKENPLACE_REAL_E2E_MODEL_PATH}" ]; then
         echo "Skipping Relay Landing Page Real Desktop-Bridge API v1 Guardrail (real llama_cpp runtime is not importable in this environment)"

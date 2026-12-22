@@ -72,6 +72,7 @@ Var TokenPlaceOldRemoved
 Var TokenPlaceResult
 Var TokenPlaceRetained
 Var TokenPlacePhase
+Var TokenPlaceDefaultTarget
 Var OldMainBinaryName
 
 Name "${PRODUCTNAME}"
@@ -377,6 +378,22 @@ Function TokenPlaceVerifyOwnership
   ${If} ${Errors}
     Call TokenPlaceAbortCrossFormat
   ${EndIf}
+  ${If} $0 = 21
+  ${AndIf} $TokenPlaceDefaultTarget != ""
+    ; An unowned remembered hint is not authority to retain a Temp path.
+    ; Run normal preview checks again against the persistent default.
+    StrCpy $INSTDIR $TokenPlaceDefaultTarget
+    StrCpy $TokenPlaceDefaultTarget ""
+    Pop $1
+    Pop $0
+    Call TokenPlaceVerifyOwnership
+    Return
+  ${EndIf}
+  ${If} $0 = 20
+  ${OrIf} $0 = 21
+    StrCpy $TokenPlaceResult "TOKEN_PLACE_TEMP_INSTALL_DIR: Choose an empty folder outside Windows temporary storage. Remove a registered temporary installation explicitly first. Nothing was changed."
+    Call TokenPlaceRefuse
+  ${EndIf}
   ${If} $0 != 0
   ${AndIf} $0 != 10
     Call TokenPlaceAbortCrossFormat
@@ -508,6 +525,7 @@ Function .onInit
       StrCpy $INSTDIR "$LOCALAPPDATA\${PRODUCTNAME}"
     !endif
 
+    StrCpy $TokenPlaceDefaultTarget $INSTDIR
     Call RestorePreviousInstallLocation
   ${EndIf}
 
@@ -516,6 +534,7 @@ Function .onInit
     !insertmacro MULTIUSER_INIT
   !endif
   Call TokenPlacePreviewOwnership
+  StrCpy $TokenPlaceDefaultTarget ""
 FunctionEnd
 
 

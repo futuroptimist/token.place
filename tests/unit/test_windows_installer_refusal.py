@@ -446,3 +446,35 @@ def test_full_uninstall_checks_ownership_before_mutation_in_both_formats():
     assert 'database_property(session, database.value, L"ProductCode")' in remove
     assert "tp::verify_uninstall_target(true" in remove and "tp::uninstall_message" in remove
     assert 'L"--uninstall"' in source and "tp::verify_uninstall_target(false" in source
+
+
+def test_temporary_install_targets_are_refused_but_removal_is_still_allowed():
+    nsis = (TEMPLATES / "windows.nsi").read_text(encoding="utf-8")
+    source = (TEMPLATES / "ownership.cpp").read_text(encoding="utf-8")
+    verify = source.split("UINT __stdcall TokenPlaceVerify", 1)[1].split("UINT __stdcall TokenPlaceProcesses", 1)[0]
+    assert verify.index("verify_uninstall_target") < verify.index("in_temporary_storage") < verify.index("tp::authorize(")
+    helper = source.split("int wmain", 1)[1]
+    assert helper.index("verify_uninstall_target") < helper.index("in_temporary_storage") < helper.index("write_result")
+    assert "preview && owners.empty() ? 21 : 20" in helper
+    init = nsis.split("Function .onInit", 1)[1].split("FunctionEnd", 1)[0]
+    assert init.index('StrCpy $TokenPlaceDefaultTarget $INSTDIR') < init.index('Call RestorePreviousInstallLocation')
+    assert init.index('Call TokenPlacePreviewOwnership') < init.index('StrCpy $TokenPlaceDefaultTarget ""')
+    guard = nsis.split("Function TokenPlaceVerifyOwnership", 1)[1].split("FunctionEnd", 1)[0]
+    assert "TOKEN_PLACE_TEMP_INSTALL_DIR:" in guard
+    assert guard.index("StrCpy $INSTDIR $TokenPlaceDefaultTarget") < guard.index("Call TokenPlaceVerifyOwnership")
+
+
+def test_native_windows_validation_uses_a_durable_disposable_parent(monkeypatch, tmp_path):
+    from scripts import validate_windows_desktop_release_artifacts as validator
+
+    temp = tmp_path / "Temp"
+    local = tmp_path / "Local"
+    monkeypatch.setattr(validator.tempfile, "gettempdir", lambda: str(temp))
+    monkeypatch.delenv("SystemRoot", raising=False)
+    monkeypatch.setenv("TEMP", str(temp))
+    monkeypatch.setenv("TMP", str(temp))
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    assert validator.durable_windows_install_parent() == local / "Programs" / "token-place-installer-tests"
+    monkeypatch.setenv("LOCALAPPDATA", str(temp / "nested"))
+    with pytest.raises(validator.ValidationError, match="under temporary storage"):
+        validator.durable_windows_install_parent()

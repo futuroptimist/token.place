@@ -19,6 +19,7 @@ namespace tp {
 using std::wstring;
 namespace fs = std::filesystem;
 constexpr auto message = L"TOKEN_PLACE_COMPETING_INSTALLER: token.place desktop ownership could not be verified. Uninstall the existing version first, or choose an empty, separate installation folder. Your existing app, settings and models have not been changed.";
+constexpr auto temp_message = L"TOKEN_PLACE_TEMP_INSTALL_DIR: Choose an empty installation folder outside Windows temporary storage. If an existing installation is registered in a temporary folder, remove it explicitly first. Nothing was changed.";
 constexpr auto uninstall_message = L"TOKEN_PLACE_UNINSTALL_REFUSED: The registered token.place installation and its folder could not be verified. Confirm the install location or contact support before retrying. Nothing was removed.";
 constexpr auto running_message = L"TOKEN_PLACE_APP_RUNNING: Close token.place before installing or uninstalling, then retry. The app may be running or its process identity could not be verified. No process was stopped.";
 constexpr auto predecessor_message = L"TOKEN_PLACE_UNSAFE_MSI_PREDECESSOR: Automatic upgrade of this token.place MSI is not supported because its shutdown protection could not be verified. Close token.place and uninstall the existing version first, then run this installer again. This attempt has not changed your existing app, settings or models and has not stopped any process.";
@@ -71,6 +72,45 @@ wstring canonical(const wstring& input) {
 bool contains(const wstring& parent, const wstring& child) {
     return equal(parent, child) || (child.size() > parent.size() &&
         child[parent.size()] == L'\\' && equal(parent, child.substr(0, parent.size())));
+}
+wstring environment(const wchar_t* name) {
+    wchar_t buffer[32768];
+    DWORD n = GetEnvironmentVariableW(name, buffer, 32768);
+    require(n < 32768);
+    return n ? wstring(buffer, n) : wstring{};
+}
+wstring lexical_install_path(const wstring& path) {
+    auto spelling = fs::path(unquote(path)).lexically_normal().make_preferred().wstring();
+    constexpr auto extended = L"\\\\?\\";
+    constexpr auto extended_unc = L"\\\\?\\UNC\\";
+    if (spelling.size() > 8 && equal(spelling.substr(0, 8), extended_unc))
+        spelling = L"\\\\" + spelling.substr(8);
+    else if (spelling.size() > 4 && equal(spelling.substr(0, 4), extended))
+        spelling = spelling.substr(4);
+    while (spelling.size() > 1 && spelling.back() == L'\\') spelling.pop_back();
+    return spelling;
+}
+bool in_temporary_storage(const wstring& target, const std::vector<wstring>& roots) {
+    // Check the spelled path and the resolved path (including missing leaf
+    // directories beneath junctions), with case-insensitive segment boundaries.
+    const auto resolved = canonical(target);
+    const auto lexical = lexical_install_path(target);
+    for (const auto& root : roots) {
+        if (root.empty()) continue;
+        if (contains(lexical_install_path(root), lexical) || contains(canonical(root), resolved)) return true;
+    }
+    return false;
+}
+std::vector<wstring> temporary_install_roots() {
+    wchar_t buffer[32768];
+    DWORD n = GetTempPathW(32768, buffer);
+    require(n && n < 32768);
+    std::vector<wstring> roots{wstring(buffer, n), environment(L"TEMP"), environment(L"TMP")};
+    for (auto key : {L"LOCALAPPDATA", L"SystemRoot"}) {
+        auto base = environment(key);
+        if (!base.empty()) roots.push_back((fs::path(base) / L"Temp").wstring());
+    }
+    return roots;
 }
 bool overlaps(const wstring& a, const wstring& b) { return contains(a, b) || contains(b, a); }
 struct PackageIdentity { wstring product; wstring package; };
@@ -480,6 +520,8 @@ extern "C" __declspec(dllexport) UINT __stdcall TokenPlaceVerify(MSIHANDLE sessi
             } catch (...) { return refusal(session, tp::uninstall_message); }
         }
         auto target = target_path(session);
+        if (tp::in_temporary_storage(target, tp::temporary_install_roots()))
+            return refusal(session, tp::temp_message);
         auto owners = tp::inventory(property(session, L"ProductName"), property(session, L"Manufacturer"), packaged_binary(session));
         auto own = related(session);
         for (const auto& owner : owners) if (owner.msi)
@@ -526,6 +568,8 @@ int wmain(int argc, wchar_t** argv) {
         bool preview = tp::equal(argv[7], L"preview");
         bool upgrade = tp::authorize(false, target, owners,
             preview || tp::empty_target(argv[1]), argv[5]);
+        if (tp::in_temporary_storage(argv[1], tp::temporary_install_roots()))
+            return preview && owners.empty() ? 21 : 20;
         if (upgrade && tp::fs::exists(argv[1])) tp::verify_owned_tree(argv[1]);
         // Only the installer's private temporary directory receives this result.
         tp::write_result(argv[6], target);

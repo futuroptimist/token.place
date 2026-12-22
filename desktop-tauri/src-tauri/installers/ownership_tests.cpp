@@ -96,6 +96,11 @@ int wmain(int argc, wchar_t** argv) {
         auto root = tp::fs::absolute(argv[1]);
         tp::require(!tp::fs::exists(root));
         tp::fs::create_directories(root / L"exists");
+        auto temp = (root / L"exists").wstring();
+        tp::require(tp::in_temporary_storage(temp, {temp}));
+        tp::require(tp::in_temporary_storage((root / L"EXISTS" / L"missing").wstring(), {temp}));
+        tp::require(!tp::in_temporary_storage((root / L"exists-durable").wstring(), {temp}));
+        cases += 3;
         tp::verify_uninstall_directory((root / L"exists").wstring() + L"\\");
         ++cases;
         for (auto invalid : {root / L"missing", root.root_path(), tp::fs::path(L"relative")}) {

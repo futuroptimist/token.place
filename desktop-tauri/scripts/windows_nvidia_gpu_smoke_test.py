@@ -106,8 +106,12 @@ def _uninstall_installed_package(install_root: Path, primary_exc: BaseException 
 def run_installed_hardware_gate(
     installer: Path, model: Path, context_tier: str
 ) -> None:
+    from scripts.validate_windows_desktop_release_artifacts import durable_windows_install_parent
+
     model = validate_canonical_model(model)
-    with tempfile.TemporaryDirectory(prefix="token-place-rtx-installed-") as temp:
+    with tempfile.TemporaryDirectory(
+        prefix="token-place-rtx-installed-", dir=durable_windows_install_parent()
+    ) as temp:
         install_root = Path(temp)
         app_binary = materialize_nsis(installer, install_root)
         command = [

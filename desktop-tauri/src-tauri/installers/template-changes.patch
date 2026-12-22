@@ -3,14 +3,15 @@
 @@ -0,0 +1,2 @@
 +; Derived from Tauri CLI 2.10.1, commit 9b17a7aeae9a83222ffe829aa4e2d8a5ba6bed8c.
 +; MIT license: LICENSE_MIT. Scoped ownership changes are documented in README.md and template-changes.patch.
-@@ -68 +70,5 @@
+@@ -68 +70,6 @@
 -Var WixMode
 +Var TokenPlaceOwnedTarget
 +Var TokenPlaceOldRemoved
 +Var TokenPlaceResult
 +Var TokenPlaceRetained
 +Var TokenPlacePhase
-@@ -165,28 +171,2 @@
++Var TokenPlaceDefaultTarget
+@@ -165,28 +172,2 @@
 -  ; Uninstall previous WiX installation if exists.
 -  ;
 -  ; A WiX installer stores the installation info in registry
@@ -41,24 +42,24 @@
 -
 +  ; Only the verified NSIS owner is eligible for this reinstall page.
 +  Call TokenPlacePreviewOwnership
-@@ -200 +179,0 @@
+@@ -200 +180,0 @@
 -  compare_version:
-@@ -202,5 +181 @@
+@@ -202,5 +182 @@
 -  ${If} $WixMode = 1
 -    ReadRegStr $R0 HKLM "$R6" "DisplayVersion"
 -  ${Else}
 -    ReadRegStr $R0 SHCTX "${UNINSTKEY}" "DisplayVersion"
 -  ${EndIf}
 +  ReadRegStr $R0 SHCTX "${UNINSTKEY}" "DisplayVersion"
-@@ -289,5 +263,0 @@
+@@ -289,5 +264,0 @@
 -  ; If migrating from Wix, always uninstall
 -  ${If} $WixMode = 1
 -    Goto reinst_uninstall
 -  ${EndIf}
 -
-@@ -295,0 +266 @@
+@@ -295,0 +267 @@
 +  ${OrIf} $PassiveMode = 1
-@@ -324,36 +295,4 @@
+@@ -324,36 +296,4 @@
 -    HideWindow
 -    ClearErrors
 -
@@ -99,16 +100,16 @@
 +    ; process starting afterwards, so never invoke that unsafe external route.
 +    StrCpy $TokenPlaceResult "TOKEN_PLACE_UNSAFE_LEGACY_UNINSTALL: Automatic uninstall/reinstall cannot safely isolate running applications. Choose the in-place reinstall option instead. No process was stopped and the existing installation is unchanged."
 +    Call TokenPlaceRefuse
-@@ -364 +303 @@
+@@ -364 +304 @@
 -!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
 +!define MUI_PAGE_CUSTOMFUNCTION_PRE TokenPlaceDirectoryPage
-@@ -365,0 +305,5 @@
+@@ -365,0 +306,5 @@
 +Function TokenPlaceDirectoryPage
 +  ; A verified upgrade keeps its existing target, including after uninstall.
 +  ${IfThen} $TokenPlaceOwnedTarget != "" ${|} Abort ${|}
 +  Call SkipIfPassive
 +FunctionEnd
-@@ -401,37 +345 @@
+@@ -401,37 +346 @@
 -Var DeleteAppDataCheckbox
 -Var DeleteAppDataCheckboxState
 -!define /ifndef WS_EX_LAYOUTRTL         0x00400000
@@ -147,7 +148,7 @@
 -  SendMessage $DeleteAppDataCheckbox ${BM_GETCHECK} 0 0 $DeleteAppDataCheckboxState
 -FunctionEnd
 +; User settings and models can be shared by another installation. Preserve them.
-@@ -452,0 +361,108 @@
+@@ -452,0 +362,124 @@
 +; TOKEN_PLACE_GUARD_BEGIN
 +!define TOKEN_PLACE_CROSS_FORMAT_MESSAGE "TOKEN_PLACE_COMPETING_INSTALLER: token.place desktop ownership could not be verified. Uninstall the existing version first, or choose an empty, separate installation folder. Your existing app, settings and models have not been changed."
 +Function TokenPlacePreviewOwnership
@@ -166,6 +167,22 @@
 +  ExecWait '"$PLUGINSDIR\ownership.exe" "$INSTDIR" "${PRODUCTNAME}" "${MANUFACTURER}" "${MAINBINARYNAME}.exe" "$TokenPlaceRetained" "$PLUGINSDIR\ownership.ini" "$TokenPlacePhase"' $0
 +  ${If} ${Errors}
 +    Call TokenPlaceAbortCrossFormat
++  ${EndIf}
++  ${If} $0 = 21
++  ${AndIf} $TokenPlaceDefaultTarget != ""
++    ; An unowned remembered hint is not authority to retain a Temp path.
++    ; Run normal preview checks again against the persistent default.
++    StrCpy $INSTDIR $TokenPlaceDefaultTarget
++    StrCpy $TokenPlaceDefaultTarget ""
++    Pop $1
++    Pop $0
++    Call TokenPlaceVerifyOwnership
++    Return
++  ${EndIf}
++  ${If} $0 = 20
++  ${OrIf} $0 = 21
++    StrCpy $TokenPlaceResult "TOKEN_PLACE_TEMP_INSTALL_DIR: Choose an empty folder outside Windows temporary storage. Remove a registered temporary installation explicitly first. Nothing was changed."
++    Call TokenPlaceRefuse
 +  ${EndIf}
 +  ${If} $0 != 0
 +  ${AndIf} $0 != 10
@@ -256,31 +273,34 @@
 +!insertmacro TokenPlaceGuard "un." TokenPlaceCheckOwnership uninstall "${TOKEN_PLACE_UNINSTALL_MESSAGE}"
 +; TOKEN_PLACE_GUARD_END
 +
-@@ -453,0 +470,2 @@
+@@ -453,0 +487,2 @@
 +  InitPluginsDir
 +  File /oname=$PLUGINSDIR\ownership.exe "${MAINBINARYSRCPATH}.ownership.exe"
-@@ -499,0 +518 @@
+@@ -492,0 +528 @@
++    StrCpy $TokenPlaceDefaultTarget $INSTDIR
+@@ -499,0 +536,2 @@
 +  Call TokenPlacePreviewOwnership
-@@ -503,0 +523,2 @@
++  StrCpy $TokenPlaceDefaultTarget ""
+@@ -503,0 +542,2 @@
 +  Call TokenPlaceCheckProcesses
 +  Call TokenPlaceVerifyOwnership
-@@ -614,0 +636,2 @@
+@@ -614,0 +655,2 @@
 +  Call TokenPlaceCheckProcesses
 +  Call TokenPlaceVerifyOwnership
-@@ -621 +644 @@
+@@ -621 +663 @@
 -  !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 +  Call TokenPlaceCheckProcesses
-@@ -732,0 +756,2 @@
+@@ -732,0 +775,2 @@
 +  InitPluginsDir
 +  File /oname=$PLUGINSDIR\ownership.exe "${MAINBINARYSRCPATH}.ownership.exe"
-@@ -752,0 +778,2 @@
+@@ -752,0 +797,2 @@
 +  Call un.TokenPlaceCheckProcesses
 +  Call un.TokenPlaceCheckOwnership
-@@ -758 +785,2 @@
+@@ -758 +804,2 @@
 -  !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 +  Call un.TokenPlaceCheckOwnership
 +  Call un.TokenPlaceCheckProcesses
-@@ -841,20 +869,8 @@
+@@ -841,20 +888,8 @@
 -    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
 -  ${EndIf}
 -
@@ -309,7 +329,7 @@
 +  ${EndIf}
 +
 +  ; Preserve per-user settings, models and shared MSI remembered metadata.
-@@ -914,6 +930,3 @@
+@@ -914,6 +949,3 @@
 -  ; but always create if migrating from wix
 -  ${If} $WixMode = 0
 -    ${If} $UpdateMode = 1
@@ -319,7 +339,7 @@
 +  ${If} $UpdateMode = 1
 +  ${OrIf} $NoShortcutMode = 1
 +    Return
-@@ -943,6 +956,3 @@
+@@ -943,6 +975,3 @@
 -  ; but always create if migrating from wix
 -  ${If} $WixMode = 0
 -    ${If} $UpdateMode = 1

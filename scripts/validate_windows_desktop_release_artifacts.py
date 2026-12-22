@@ -357,6 +357,22 @@ def _validate_runtime_tree(runtime: Path, manifest: dict) -> None:
     _validate_provenance(runtime, manifest)
 
 
+def durable_windows_install_parent() -> Path:
+    """Keep native test installs outside the runtime's temporary-storage roots."""
+    local = Path(os.environ.get("LOCALAPPDATA", ""))
+    if not local.is_absolute():
+        raise ValidationError("LOCALAPPDATA must name an absolute installer test location")
+    parent = local / "Programs" / "token-place-installer-tests"
+    roots = [Path(tempfile.gettempdir()), local / "Temp"]
+    roots.extend(Path(os.environ[key]) for key in ("TEMP", "TMP") if os.environ.get(key))
+    if os.environ.get("SystemRoot"):
+        roots.append(Path(os.environ["SystemRoot"]) / "Temp")
+    if any(parent.resolve().is_relative_to(root.resolve()) for root in roots):
+        raise ValidationError("installer test destination is under temporary storage")
+    parent.mkdir(parents=True, exist_ok=True)
+    return parent
+
+
 def validate_artifact(artifact: Path, expected: str, kind: str, manifest: dict) -> None:
     if not artifact.is_dir():
         name = artifact.name
@@ -366,7 +382,9 @@ def validate_artifact(artifact: Path, expected: str, kind: str, manifest: dict) 
             pattern = rf'.*{re.escape(expected)}.*setup.*\.exe$'
         if not re.fullmatch(pattern, name, re.IGNORECASE):
             raise ValidationError(f'{kind} filename does not match expected version {expected}: {artifact.name}')
-    with tempfile.TemporaryDirectory(prefix=f'token-place-{kind}-') as td:
+    # MSI administrative extraction and directory fixtures are not real installs.
+    parent = durable_windows_install_parent() if artifact.suffix.lower() == '.exe' and not artifact.is_dir() and platform.system() == 'Windows' else None
+    with tempfile.TemporaryDirectory(prefix=f'token-place-{kind}-', dir=parent) as td:
         dest = Path(td) / 'extract'
         dest.mkdir()
         cleanup = _run_extract(artifact, dest)

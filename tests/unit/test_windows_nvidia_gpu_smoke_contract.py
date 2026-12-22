@@ -30,6 +30,14 @@ smoke = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(smoke)
 
 
+
+@pytest.fixture(autouse=True)
+def disposable_test_install_parent(monkeypatch, tmp_path):
+    # These tests stub materialization; do not use a real Windows install root.
+    from scripts import validate_windows_desktop_release_artifacts as validator
+    monkeypatch.setattr(validator, "durable_windows_install_parent", lambda: tmp_path)
+
+
 def test_gate_load_prepends_missing_repository_root(monkeypatch):
     monkeypatch.setattr(sys, "path", [entry for entry in sys.path if entry != str(ROOT)])
     spec = importlib.util.spec_from_file_location(

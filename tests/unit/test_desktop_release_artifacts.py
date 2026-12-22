@@ -7434,20 +7434,29 @@ def test_windows_installer_identity_overrides_static_nsis_destination(monkeypatc
     extracted.mkdir()
     remembered = []
 
-    def materialize(command, *args, **kwargs):
-        if isinstance(command, str):
-            assert command.endswith(f' _?={extracted.resolve()}')
-            return
-        destinations = [arg[3:] for arg in command if arg.startswith('/D=')]
-        if destinations:
-            remembered[:] = destinations
-            (Path(destinations[0]) / 'uninstall.exe').touch()
-        # NSIS uninstall leaves its remembered destination behind.
+    def materialize(command, command_artifact, destination, **kwargs):
+        assert isinstance(command, str)
+        assert destination == extracted.resolve()
+        uninstall = extracted / 'uninstall.exe'
+        prefix = subprocess.list2cmdline([str(command_artifact), '/S'])
+        if command_artifact == artifact.resolve():
+            assert command == f'{prefix} /D={destination}'
+            remembered[:] = [str(destination)]
+            uninstall.touch()
+        else:
+            assert command_artifact == uninstall.resolve()
+            assert command == f'{prefix} _?={destination}'
+            uninstall.unlink()
+            # NSIS uninstall leaves its remembered destination behind.
 
     monkeypatch.setattr(validator.platform, 'system', lambda: 'Windows')
+    monkeypatch.setattr(validator, 'snapshot_nsis_location', lambda: None)
+    monkeypatch.setattr(validator, 'restore_nsis_location', lambda *_: None)
     monkeypatch.setattr(validator, '_run_native_materializer', materialize)
     cleanup = validator._run_extract(artifact, extracted)
+    assert (extracted / 'uninstall.exe').is_file()
     cleanup()
+    assert not (extracted / 'uninstall.exe').exists()
     assert remembered == [str(extracted.resolve())]
     monkeypatch.setattr(guard, 'durable_install_parent', lambda: tmp_path.resolve())
     root = guard.create_install_directory()

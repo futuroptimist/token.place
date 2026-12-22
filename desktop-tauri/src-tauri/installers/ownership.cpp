@@ -54,6 +54,13 @@ wstring canonical(const wstring& input) {
         if (handle != INVALID_HANDLE_VALUE) {
             wchar_t buffer[32768];
             DWORD n = GetFinalPathNameByHandleW(handle, buffer, 32768, VOLUME_NAME_GUID);
+            if (!n) {
+                // Network volumes do not have a Windows volume GUID. Accept
+                // the normalized DOS result only when it names a UNC path.
+                const auto dos = GetFinalPathNameByHandleW(handle, buffer, 32768, VOLUME_NAME_DOS);
+                if (dos >= 8 && dos < 32768 && equal(wstring(buffer, 8), L"\\\\?\\UNC\\"))
+                    n = dos;
+            }
             CloseHandle(handle);
             require(n && n < 32768);
             fs::path resolved(wstring(buffer, n));
@@ -560,16 +567,23 @@ int wmain(int argc, wchar_t** argv) {
             return 0;
         }
         tp::require(argc == 8);
-        auto owners = tp::inventory(argv[2], argv[3], argv[4]);
         auto target = tp::canonical(argv[1]);
+        bool preview = tp::equal(argv[7], L"preview");
+        // Report any unsafe location before ownership/emptiness can mask it.
+        if (tp::in_temporary_storage(argv[1], tp::temporary_install_roots())) {
+            if (preview) {
+                try {
+                    if (tp::inventory(argv[2], argv[3], argv[4]).empty()) return 21;
+                } catch (...) { /* Unverified ownership must not select a new default. */ }
+            }
+            return 20;
+        }
+        auto owners = tp::inventory(argv[2], argv[3], argv[4]);
         // Preview permits a fresh GUI user to choose a different empty folder.
         // Ownership conflicts still fail here; strict validation runs before
         // old-owner removal and before any installation writes.
-        bool preview = tp::equal(argv[7], L"preview");
         bool upgrade = tp::authorize(false, target, owners,
             preview || tp::empty_target(argv[1]), argv[5]);
-        if (tp::in_temporary_storage(argv[1], tp::temporary_install_roots()))
-            return preview && owners.empty() ? 21 : 20;
         if (upgrade && tp::fs::exists(argv[1])) tp::verify_owned_tree(argv[1]);
         // Only the installer's private temporary directory receives this result.
         tp::write_result(argv[6], target);

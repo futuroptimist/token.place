@@ -455,7 +455,9 @@ def test_temporary_install_targets_are_refused_but_removal_is_still_allowed():
     assert verify.index("verify_uninstall_target") < verify.index("in_temporary_storage") < verify.index("tp::authorize(")
     helper = source.split("int wmain", 1)[1]
     assert helper.index("verify_uninstall_target") < helper.index("in_temporary_storage") < helper.index("write_result")
-    assert "preview && owners.empty() ? 21 : 20" in helper
+    assert helper.index("in_temporary_storage") < helper.index("tp::authorize(")
+    assert "if (tp::inventory(argv[2], argv[3], argv[4]).empty()) return 21;" in helper
+    assert "return 20;" in helper
     init = nsis.split("Function .onInit", 1)[1].split("FunctionEnd", 1)[0]
     assert init.index('StrCpy $TokenPlaceDefaultTarget $INSTDIR') < init.index('Call RestorePreviousInstallLocation')
     assert init.index('Call TokenPlacePreviewOwnership') < init.index('StrCpy $TokenPlaceDefaultTarget ""')
@@ -535,3 +537,50 @@ def test_windows_exe_validation_materializes_under_durable_parent_and_cleans_up(
         validator.validate_artifact(installer, "0.1.25", "NSIS", {})
     assert cleaned == destinations
     assert len(destinations) == 1 and not destinations[0].exists()
+
+
+@pytest.mark.parametrize("previous", [None, ("other durable install", 1)])
+@pytest.mark.parametrize("owner_remains,other_hint", [(False, False), (True, False), (False, True)])
+def test_restore_nsis_hint_only_after_verified_cleanup(monkeypatch, tmp_path, previous, owner_remains, other_hint):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from scripts import validate_windows_desktop_release_artifacts as validator
+
+    destination = tmp_path / "install with spaces"
+    live = ("newer unowned hint", 1) if other_hint else (str(destination.resolve()), 1)
+    writes = []
+
+    def open_key(root, key, *args):
+        assert root == "HKCU"
+        if "Uninstall" in key and not owner_remains:
+            raise FileNotFoundError
+        return nullcontext(key)
+
+    winreg = SimpleNamespace(
+        HKEY_CURRENT_USER="HKCU", KEY_QUERY_VALUE=1, KEY_SET_VALUE=2, REG_SZ=1,
+        OpenKey=open_key, QueryValueEx=lambda *_: live,
+        DeleteValue=lambda *args: writes.append(("deleted", args[-1])),
+        SetValueEx=lambda *args: writes.append(("restored", args[-1])),
+    )
+    monkeypatch.setitem(sys.modules, "winreg", winreg)
+    monkeypatch.setattr(validator.sys, "platform", "win32")
+
+    assert validator.snapshot_nsis_location() == live
+    validator.restore_nsis_location(destination, previous)
+    expected = [("restored", previous[0])] if previous else [("deleted", "")]
+    assert writes == ([] if owner_remains or other_hint else expected)
+
+
+def test_absent_registry_hint_needs_no_restore(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from scripts import validate_windows_desktop_release_artifacts as validator
+
+    def absent(*args):
+        raise FileNotFoundError
+
+    monkeypatch.setitem(sys.modules, "winreg", SimpleNamespace(
+        HKEY_CURRENT_USER="HKCU", KEY_QUERY_VALUE=1, KEY_SET_VALUE=2, OpenKey=absent,
+    ))
+    monkeypatch.setattr(validator.sys, "platform", "win32")
+    assert validator.snapshot_nsis_location() is None
+    assert validator.restore_nsis_location(tmp_path, None) is None

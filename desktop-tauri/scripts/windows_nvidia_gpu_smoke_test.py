@@ -53,8 +53,10 @@ def materialize_nsis(installer: Path, install_root: Path) -> Path:
         raise RuntimeError("the packaged RTX gate requires Windows")
     if installer.suffix.lower() != ".exe" or not installer.is_file():
         raise RuntimeError("--installer must be the built NSIS setup executable")
+    from scripts.validate_windows_desktop_release_artifacts import nsis_install_command
+
     subprocess.run(
-        [str(installer.resolve()), "/S", f"/D={install_root.resolve()}"],
+        nsis_install_command(installer, install_root),
         check=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -88,31 +90,36 @@ def _find_uninstaller(install_root: Path) -> Path | None:
     return candidates[0] if candidates else None
 
 
-def _uninstall_installed_package(install_root: Path, primary_exc: BaseException | None) -> None:
+def _uninstall_installed_package(install_root: Path, primary_exc: BaseException | None) -> bool:
     uninstaller = _find_uninstaller(install_root)
     if uninstaller is None:
-        return
+        return False
     try:
-        subprocess.run([str(uninstaller), "/S"], check=True)
+        command = subprocess.list2cmdline([str(uninstaller.resolve()), "/S"]) + f" _?={install_root.resolve()}"
+        subprocess.run(command, check=True)
+        return True
     except Exception as cleanup_exc:
         if primary_exc is not None:
             # The harness failure is the reportable result; note cleanup
             # also failed without masking it.
             print(f"warning: uninstall cleanup also failed: {cleanup_exc}", file=sys.stderr)
-            return
+            return False
         raise
 
 
 def run_installed_hardware_gate(
     installer: Path, model: Path, context_tier: str
 ) -> None:
-    from scripts.validate_windows_desktop_release_artifacts import durable_windows_install_parent
+    from scripts.validate_windows_desktop_release_artifacts import (
+        durable_windows_install_parent, restore_nsis_location, snapshot_nsis_location,
+    )
 
     model = validate_canonical_model(model)
     with tempfile.TemporaryDirectory(
         prefix="token-place-rtx-installed-", dir=durable_windows_install_parent()
     ) as temp:
         install_root = Path(temp)
+        previous = snapshot_nsis_location()
         app_binary = materialize_nsis(installer, install_root)
         command = [
             sys.executable,
@@ -131,7 +138,8 @@ def run_installed_hardware_gate(
         except BaseException as exc:
             primary_exc = exc
         finally:
-            _uninstall_installed_package(install_root, primary_exc)
+            if _uninstall_installed_package(install_root, primary_exc):
+                restore_nsis_location(install_root, previous)
         if primary_exc is not None:
             raise primary_exc
 

@@ -3,6 +3,7 @@
 #define TOKEN_PLACE_POLICY_TEST
 #include "ownership.cpp"
 #include <iostream>
+#include <cstdlib>
 
 int wmain(int argc, wchar_t** argv) {
     try {
@@ -101,6 +102,33 @@ int wmain(int argc, wchar_t** argv) {
         tp::require(tp::in_temporary_storage((root / L"EXISTS" / L"missing").wstring(), {temp}));
         tp::require(!tp::in_temporary_storage((root / L"exists-durable").wstring(), {temp}));
         cases += 3;
+        auto durable = root / L"durable";
+        tp::fs::create_directory(durable);
+        const auto into_temp = durable / L"into-temp";
+        const auto out_of_temp = (root / L"exists") / L"out-of-temp";
+        // These disposable local junctions require no developer-mode symlink grant.
+        auto junction = [](const tp::fs::path& link, const tp::fs::path& target) {
+            const auto command = L"cmd /d /c mklink /J \"" + link.wstring() +
+                                 L"\" \"" + target.wstring() + L"\" >nul";
+            tp::require(_wsystem(command.c_str()) == 0);
+        };
+        junction(into_temp, root / L"exists");
+        junction(out_of_temp, durable);
+        tp::require(tp::in_temporary_storage((into_temp / L"missing").wstring(), {temp}));
+        tp::require(tp::in_temporary_storage((out_of_temp / L"missing").wstring(), {temp}));
+        tp::require(RemoveDirectoryW(into_temp.c_str()) != FALSE);
+        tp::require(RemoveDirectoryW(out_of_temp.c_str()) != FALSE);
+        tp::require(tp::lexical_install_path(L"\\\\?\\C:\\test/child/../leaf/") == L"C:\\test\\leaf");
+        tp::require(tp::lexical_install_path(L"\\\\?\\UNC\\host\\share\\leaf") == L"\\\\host\\share\\leaf");
+        const auto alt = (root / L"redirected").wstring();
+        tp::require(SetEnvironmentVariableW(L"TEMP", alt.c_str()) != FALSE);
+        tp::require(SetEnvironmentVariableW(L"TMP", temp.c_str()) != FALSE);
+        tp::require(SetEnvironmentVariableW(L"LOCALAPPDATA", durable.c_str()) != FALSE);
+        tp::require(SetEnvironmentVariableW(L"SystemRoot", root.c_str()) != FALSE);
+        const auto temp_roots = tp::temporary_install_roots();
+        for (const auto& expected : {alt, temp, (durable / L"Temp").wstring(), (root / L"Temp").wstring()})
+            tp::require(std::find(temp_roots.begin(), temp_roots.end(), expected) != temp_roots.end());
+        cases += 8;
         tp::verify_uninstall_directory((root / L"exists").wstring() + L"\\");
         ++cases;
         for (auto invalid : {root / L"missing", root.root_path(), tp::fs::path(L"relative")}) {

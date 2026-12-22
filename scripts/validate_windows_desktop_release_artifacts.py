@@ -254,13 +254,13 @@ def _run_native_materializer(cmd: list[str] | str, artifact: Path, dest: Path, *
         raise ValidationError(f'native materialization failed for {artifact.name}: exit={exc.returncode}: {output}') from exc
 
 
-def _cleanup_nsis_install(root: Path) -> None:
+def _cleanup_nsis_install(root: Path) -> bool:
     uninstallers = sorted(
         p for p in root.rglob('*.exe')
         if p.is_file() and p.name.lower().startswith(('unins', 'uninstall'))
     )
     if not uninstallers:
-        return
+        return False
     artifact = uninstallers[0]
     try:
         # NSIS otherwise starts a detached temporary copy, so subprocess.run can
@@ -270,8 +270,53 @@ def _cleanup_nsis_install(root: Path) -> None:
         command = subprocess.list2cmdline([str(artifact.resolve()), '/S'])
         command += f' _?={root.resolve()}'
         _run_native_materializer(command, artifact, root, timeout=120)
+        return True
     except ValidationError as exc:
         raise ValidationError(f'failed to clean NSIS install for {root.name}: {exc}') from exc
+
+
+def nsis_install_command(installer: Path, destination: Path) -> str:
+    # NSIS treats the unquoted final /D= argument as the whole destination.
+    return subprocess.list2cmdline([str(installer.resolve()), "/S"]) + f" /D={destination.resolve()}"
+
+
+def snapshot_nsis_location():
+    if sys.platform != "win32":
+        return None
+    import winreg
+
+    key = r"Software\token\token.place desktop"
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as handle:
+            return winreg.QueryValueEx(handle, "")
+    except FileNotFoundError:
+        return None
+
+
+def restore_nsis_location(destination: Path, previous) -> None:
+    if sys.platform != "win32":
+        return
+    import winreg
+
+    uninstall = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\token.place desktop"
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, uninstall):
+            # No registry restoration until standalone uninstall removed the owner.
+            return
+    except FileNotFoundError:
+        pass
+    key = r"Software\token\token.place desktop"
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key, 0, winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as handle:
+            value, kind = winreg.QueryValueEx(handle, "")
+            if kind != winreg.REG_SZ or Path(value) != destination.resolve():
+                return
+            if previous is None:
+                winreg.DeleteValue(handle, "")
+            else:
+                winreg.SetValueEx(handle, "", 0, previous[1], previous[0])
+    except FileNotFoundError:
+        return
 
 
 def _run_extract(artifact: Path, dest: Path):
@@ -296,8 +341,14 @@ def _run_extract(artifact: Path, dest: Path):
         ], artifact, dest)
         return lambda: None
     if suffix == '.exe':
-        _run_native_materializer([str(artifact_abs), '/S', f'/D={dest_abs}'], artifact, dest)
-        return lambda: _cleanup_nsis_install(dest_abs)
+        previous = snapshot_nsis_location()
+        _run_native_materializer(nsis_install_command(artifact_abs, dest_abs), artifact, dest)
+
+        def cleanup():
+            if _cleanup_nsis_install(dest_abs):
+                restore_nsis_location(dest_abs, previous)
+
+        return cleanup
     raise ValidationError(f'unsupported Windows installer artifact type for {artifact.name}')
 
 

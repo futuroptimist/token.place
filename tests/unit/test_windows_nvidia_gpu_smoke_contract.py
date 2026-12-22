@@ -427,7 +427,7 @@ def test_materialize_nsis_runs_installer_and_returns_single_exe(monkeypatch, tmp
     monkeypatch.setattr(smoke.sys, "platform", "win32")
     installer = tmp_path / "setup.exe"
     installer.write_bytes(b"nsis")
-    install_root = tmp_path / "install"
+    install_root = tmp_path / "install with spaces"
     install_root.mkdir()
     calls = []
     monkeypatch.setattr(
@@ -447,9 +447,7 @@ def test_materialize_nsis_runs_installer_and_returns_single_exe(monkeypatch, tmp
 
     assert result == (install_root / "token-place.exe").resolve()
     assert len(calls) == 1
-    assert calls[0][0] == str(installer.resolve())
-    assert "/S" in calls[0]
-    assert any(str(arg).startswith("/D=") for arg in calls[0])
+    assert calls[0] == subprocess.list2cmdline([str(installer.resolve()), "/S"]) + f" /D={install_root.resolve()}"
 
 
 def test_materialize_nsis_rejects_ambiguous_exe_count(monkeypatch, tmp_path):
@@ -474,7 +472,7 @@ def test_run_installed_hardware_gate_runs_uninstaller_when_present(monkeypatch, 
     installer.write_bytes(b"nsis")
     model = tmp_path / "Qwen3-8B-Q4_K_M.gguf"
     model.write_bytes(b"model")
-    calls: list[list[str]] = []
+    calls: list[str | list[str]] = []
     captured_root: dict[str, Path] = {}
 
     def fake_materialize(_installer, root):
@@ -485,14 +483,14 @@ def test_run_installed_hardware_gate_runs_uninstaller_when_present(monkeypatch, 
     monkeypatch.setattr(smoke, "validate_canonical_model", lambda path: path.resolve())
     monkeypatch.setattr(smoke, "materialize_nsis", fake_materialize)
     monkeypatch.setattr(
-        smoke.subprocess, "run", lambda command, **kwargs: calls.append([str(v) for v in command])
+        smoke.subprocess, "run", lambda command, **kwargs: calls.append(command)
     )
 
     smoke.run_installed_hardware_gate(installer, model, "8k-fast")
 
     assert len(calls) == 2
     assert "test_desktop_operator_ui_e2e.py" in " ".join(calls[0])
-    assert calls[1] == [str((captured_root["root"] / "unins000.exe")), "/S"]
+    assert calls[1] == subprocess.list2cmdline([str((captured_root["root"] / "unins000.exe").resolve()), "/S"]) + f' _?={captured_root["root"].resolve()}'
 
 
 def test_run_installed_hardware_gate_recognizes_uninstall_exe_naming(monkeypatch, tmp_path):
@@ -500,7 +498,7 @@ def test_run_installed_hardware_gate_recognizes_uninstall_exe_naming(monkeypatch
     installer.write_bytes(b"nsis")
     model = tmp_path / "Qwen3-8B-Q4_K_M.gguf"
     model.write_bytes(b"model")
-    calls: list[list[str]] = []
+    calls: list[str | list[str]] = []
     captured_root: dict[str, Path] = {}
 
     def fake_materialize(_installer, root):
@@ -512,13 +510,13 @@ def test_run_installed_hardware_gate_recognizes_uninstall_exe_naming(monkeypatch
     monkeypatch.setattr(smoke, "validate_canonical_model", lambda path: path.resolve())
     monkeypatch.setattr(smoke, "materialize_nsis", fake_materialize)
     monkeypatch.setattr(
-        smoke.subprocess, "run", lambda command, **kwargs: calls.append([str(v) for v in command])
+        smoke.subprocess, "run", lambda command, **kwargs: calls.append(command)
     )
 
     smoke.run_installed_hardware_gate(installer, model, "8k-fast")
 
     assert len(calls) == 2
-    assert calls[1] == [str((captured_root["root"] / "uninstall.exe")), "/S"]
+    assert calls[1] == subprocess.list2cmdline([str((captured_root["root"] / "uninstall.exe").resolve()), "/S"]) + f' _?={captured_root["root"].resolve()}'
 
 
 def test_run_installed_hardware_gate_uninstalls_exactly_once_on_harness_failure(monkeypatch, tmp_path):
@@ -526,7 +524,7 @@ def test_run_installed_hardware_gate_uninstalls_exactly_once_on_harness_failure(
     installer.write_bytes(b"nsis")
     model = tmp_path / "Qwen3-8B-Q4_K_M.gguf"
     model.write_bytes(b"model")
-    calls: list[list[str]] = []
+    calls: list[str | list[str]] = []
     captured_root: dict[str, Path] = {}
 
     def fake_materialize(_installer, root):
@@ -535,7 +533,7 @@ def test_run_installed_hardware_gate_uninstalls_exactly_once_on_harness_failure(
         return root / "token-place.exe"
 
     def fake_run(command, **kwargs):
-        calls.append([str(v) for v in command])
+        calls.append(command)
         if "test_desktop_operator_ui_e2e.py" in " ".join(str(v) for v in command):
             raise smoke.subprocess.CalledProcessError(1, command)
 
@@ -547,7 +545,7 @@ def test_run_installed_hardware_gate_uninstalls_exactly_once_on_harness_failure(
         smoke.run_installed_hardware_gate(installer, model, "8k-fast")
 
     assert len(calls) == 2
-    assert calls[1] == [str((captured_root["root"] / "unins000.exe")), "/S"]
+    assert calls[1] == subprocess.list2cmdline([str((captured_root["root"] / "unins000.exe").resolve()), "/S"]) + f' _?={captured_root["root"].resolve()}'
 
 
 def test_run_installed_hardware_gate_preserves_primary_exception_when_cleanup_also_fails(
@@ -583,12 +581,12 @@ def test_run_installed_hardware_gate_no_uninstaller_present_is_a_noop(monkeypatc
     installer.write_bytes(b"nsis")
     model = tmp_path / "Qwen3-8B-Q4_K_M.gguf"
     model.write_bytes(b"model")
-    calls: list[list[str]] = []
+    calls: list[str | list[str]] = []
 
     monkeypatch.setattr(smoke, "validate_canonical_model", lambda path: path.resolve())
     monkeypatch.setattr(smoke, "materialize_nsis", lambda _installer, root: root / "token-place.exe")
     monkeypatch.setattr(
-        smoke.subprocess, "run", lambda command, **kwargs: calls.append([str(v) for v in command])
+        smoke.subprocess, "run", lambda command, **kwargs: calls.append(command)
     )
 
     smoke.run_installed_hardware_gate(installer, model, "8k-fast")

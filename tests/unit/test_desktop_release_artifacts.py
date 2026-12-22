@@ -3436,9 +3436,7 @@ def test_windows_validator_version_tag_config_and_extract_edges(tmp_path, monkey
     monkeypatch.setattr(validator.platform, 'system', lambda: 'Windows')
     monkeypatch.setattr(validator.subprocess, 'run', lambda cmd, **kwargs: calls.append((cmd, kwargs)))
     cleanup = validator._run_extract(artifact, tmp_path / 'nsis-install-root')
-    assert calls[0][0][1] == '/S'
-    assert calls[0][0][-1].startswith('/D=')
-    assert Path(calls[0][0][-1][3:]).is_absolute()
+    assert calls[0][0] == subprocess.list2cmdline([str(artifact.resolve()), '/S']) + f' /D={(tmp_path / "nsis-install-root").resolve()}'
     cleanup()
 
     calls.clear()
@@ -3473,9 +3471,7 @@ def test_windows_validator_native_materialization_contracts_and_cleanup(tmp_path
     assert calls[0][0][3:5] == ['/qn', '/norestart']
     assert calls[0][0][-1].startswith('TARGETDIR=')
     assert Path(calls[0][0][-1].split('=', 1)[1]).is_absolute()
-    assert calls[1][0] == [str(nsis.resolve()), '/S', f'/D={(tmp_path / "second-root").resolve()}']
-    assert calls[1][0][-1].startswith('/D=')
-    assert calls[1][0][-1] == f'/D={(tmp_path / "second-root").resolve()}'
+    assert calls[1][0] == subprocess.list2cmdline([str(nsis.resolve()), '/S']) + f' /D={(tmp_path / "second-root").resolve()}'
     msi_cleanup()
     nsis_cleanup()
     assert len(calls) == 2

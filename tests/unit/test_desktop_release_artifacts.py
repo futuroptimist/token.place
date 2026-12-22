@@ -4478,6 +4478,61 @@ def test_windows_headless_package_gate_preserves_downstream_checks_without_webdr
     assert 'cargo test --manifest-path desktop-tauri/src-tauri/Cargo.toml' in windows
 
 
+def test_windows_package_matrix_preserves_required_gate_and_exact_artifacts() -> None:
+    import yaml
+
+    workflow = Path('.github/workflows/desktop-operator-e2e.yml').read_text(encoding='utf-8')
+    jobs = yaml.safe_load(workflow)['jobs']
+    gate = jobs['desktop-operator-packaged-e2e-windows']
+    assert gate['if'] == '${{ always() }}'
+    assert set(gate['needs']) == {
+        'desktop-windows-build',
+        'desktop-windows-installer-scenarios',
+        'desktop-windows-parity',
+    }
+    for field in ('BUILD', 'SCENARIOS', 'PARITY'):
+        assert f'test "${field}" = success' in gate['steps'][0]['run']
+    build = jobs['desktop-windows-build']
+    matrix = jobs['desktop-windows-installer-scenarios']
+    assert matrix['needs'] == 'desktop-windows-build'
+    assert matrix['strategy'] == {
+        'fail-fast': False,
+        'matrix': {'scenario': ['identity', 'transitions', 'coexistence']},
+    }
+    assert all(
+        not step.get('continue-on-error')
+        for job in (build, matrix, jobs['desktop-windows-parity'])
+        for step in job['steps']
+    )
+    by_name = {step.get('name'): step for step in matrix['steps']}
+    verify = by_name['Verify installer identities and digests before running any installer']
+    assert '$env:GITHUB_SHA' in verify['run']
+    assert '$metadata.buildId' in verify['run']
+    assert 'Get-FileHash' in verify['run']
+    checks = {
+        'identity': 'Validate installed structural CPU smoke and package identity',
+        'transitions': 'Validate same-format upgrades and cross-format refusals',
+        'coexistence': 'Validate installer coexistence and preservation',
+    }
+    for scenario, name in checks.items():
+        step = by_name[name]
+        assert step['if'] == f"matrix.scenario == '{scenario}'"
+        assert matrix['steps'].index(verify) < matrix['steps'].index(step)
+    identity = by_name[checks['identity']]['run']
+    assert identity.index('validate_artifact') < identity.index('--pr-current-windows-nsis')
+    transitions = by_name[checks['transitions']]['run']
+    assert all(
+        f"'{scenario}'" in transitions
+        for scenario in (
+            'upgrade-nsis-to-nsis', 'refuse-unsafe-msi-predecessor',
+            'cross-nsis-to-msi', 'cross-msi-to-nsis',
+        )
+    )
+    upload = next(s for s in build['steps'] if s.get('name') == 'Upload the checked installer pair')
+    assert upload['with']['if-no-files-found'] == 'error'
+    assert upload['with']['compression-level'] == 0
+
+
 def _headless_cpu_success_result() -> dict[str, object]:
     return {
         'schema_version': 1,

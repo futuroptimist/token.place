@@ -21,8 +21,13 @@ chat as a primary path or fallback chain. Desktop local prompt smoke-test stream
 ### Prerequisites
 
 - Python 3.11 or higher
-- Node.js 18 or higher
+- Node.js 24 LTS for repository tooling (run `nvm install && nvm use` from the root)
 - Git
+
+The root [`.nvmrc`](.nvmrc) is also used by Dependabot's npm updater. A supported Node
+version lets the updater run npm with transitive dependency release-age filtering.
+The root package's declared Node.js compatibility floor and the desktop build
+workflows' explicit runtime pins are separate from this tooling pin.
 
 ### Setting up the development environment
 

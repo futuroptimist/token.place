@@ -122,9 +122,9 @@ Useful flags:
   skips it once `src-tauri/python-runtime/python.exe` already exists. That's what turns
   repeat local builds into a fast recompile loop instead of paying that download every time.
 
-The desktop-release CI pins **Node 20** and **Python 3.11**, which differ from the repo
-root's `.nvmrc` (18) and `.python-version` (3.12) — make sure the right versions are active
-(e.g. `nvm use 20`) before running the build.
+The desktop-release CI pins **Node 20** and **Python 3.11**. For a local packaging
+build, use those versions (e.g. `nvm use 20`); the root [`.nvmrc`](../.nvmrc) and
+[`.python-version`](../.python-version) select different versions for root tooling.
 
 Local output is a preview build only: unsigned or ad-hoc signed, not notarized, matching what
 CI produces without Apple Developer ID / Windows code-signing secrets configured. It's for

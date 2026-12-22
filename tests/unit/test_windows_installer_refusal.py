@@ -77,6 +77,32 @@ def test_nsis_ui_notifications_wait_for_maintenance_and_owned_uninstaller():
     assert ui.nsis_ui_action([control(1, "Close")], **options)[0] == "uninstaller:Close"
 
 
+def test_nsis_directory_edit_confirms_delayed_same_control_readback():
+    spec = importlib.util.spec_from_file_location("coexistence_directory_policy", ROOT / "desktop-tauri/scripts/windows_installer_ui.py")
+    ui = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ui)
+    old, new = r"C:\durable stale\app", r"C:\durable fresh\app"
+    control = {"hwnd": 123, "id": 1019, "class": "Edit", "visible": True, "enabled": True, "text": old}
+    attempted = set()
+    options = dict(uninstaller=False, attempted=attempted, original=old, destination=new)
+    assert ui.nsis_directory_edit_action(control, **options) == "write"
+
+    # A timed-out WM_SETTEXT may still take effect. An unavailable read or
+    # another control cannot acknowledge this driver's attempt.
+    assert ui.nsis_directory_edit_action(dict(control, text=new), **options) is None
+    attempted.add(control["hwnd"])
+    assert ui.nsis_directory_edit_action(dict(control, text="<text unavailable: 1460>"), **options) is None
+    assert ui.nsis_directory_edit_action(dict(control, text=new, hwnd=456), **options) is None
+    assert ui.nsis_directory_edit_action(dict(control, text=new, id=999), **options) is None
+    assert ui.nsis_directory_edit_action(dict(control, text=new, visible=False), **options) is None
+    assert ui.nsis_directory_edit_action(dict(control, text=new), **dict(options, uninstaller=True)) is None
+    assert ui.nsis_directory_edit_action(dict(control, text=new), **options) == "confirm"
+    controls = [dict(control, text=new), {"hwnd": 456, "id": 1, "class": "Button", "text": "&Next >", "visible": True, "enabled": True}]
+    ready = dict(uninstaller=False, fresh=True, owner_observed=False, selected_uninstall=False, sent=set())
+    assert ui.nsis_ui_action(controls, directory_selected=False, **ready) is None
+    assert ui.nsis_ui_action(controls, directory_selected=True, **ready)[1]["id"] == 1
+
+
 def test_static_extraction_waits_for_real_nsis_uninstaller(monkeypatch, tmp_path):
     from scripts import validate_windows_desktop_release_artifacts as validator
     root = tmp_path / "extraction with spaces"

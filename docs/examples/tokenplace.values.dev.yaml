@@ -1,3 +1,0 @@
-# Base token.place values for Sugarkube overlays.
-# Environment overlays (staging/prod) layer on top of this file.
-{}

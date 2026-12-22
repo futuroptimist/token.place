@@ -16,7 +16,7 @@ import time
 import uuid
 
 import test_windows_installer_identity as h
-from windows_installer_ui import nsis_ui_action
+from windows_installer_ui import nsis_directory_edit_action, nsis_ui_action
 
 
 @contextmanager
@@ -88,6 +88,7 @@ def drive_nsis(package: Path, target: Path, log: Path, *, passive: bool, choose_
     owned_children = set()
     selected_uninstall = False
     selected_directory = False
+    attempted_directory_edits = set()
     sent = set()
     command = [str(package)] + (["/P"] if passive else []) + [f"/D={target}"]
     # GetWindowTextW cannot read another process's edit controls. WM_GETTEXT
@@ -161,12 +162,21 @@ def drive_nsis(package: Path, target: Path, log: Path, *, passive: bool, choose_
                                 checked = c.c_size_t()
                                 ok = user.SendMessageTimeoutW(hwnd, 0xF0, 0, 0, 0x22, 250, c.byref(checked))
                                 controls[-1]["checked"] = checked.value if ok else None
-                            if choose_target is not None and name.value == "Edit" and label.rstrip("\\") == str(target).rstrip("\\"):
-                                replacement = c.create_unicode_buffer(str(choose_target))
-                                changed = c.c_size_t()
-                                ok = user.SendMessageTimeoutW(hwnd, 0xC, 0, c.addressof(replacement), 0x22, 250, c.byref(changed))
-                                selected_directory = bool(ok and changed.value and control_text(hwnd) == str(choose_target))
-                                record("directory-selection", hwnd=hwnd, confirmed=selected_directory)
+                            if choose_target is not None and not selected_directory:
+                                edit = nsis_directory_edit_action(
+                                    controls[-1], uninstaller=is_uninstaller,
+                                    attempted=attempted_directory_edits, original=str(target),
+                                    destination=str(choose_target),
+                                )
+                                if edit == "write":
+                                    attempted_directory_edits.add(hwnd)
+                                    replacement = c.create_unicode_buffer(str(choose_target))
+                                    changed = c.c_size_t()
+                                    ok = user.SendMessageTimeoutW(hwnd, 0xC, 0, c.addressof(replacement), 0x22, 250, c.byref(changed))
+                                    record("directory-selection-write", hwnd=hwnd, acknowledged=bool(ok), accepted=bool(changed.value))
+                                elif edit == "confirm":
+                                    selected_directory = True
+                                    record("directory-selection", hwnd=hwnd, confirmed=True)
                             return True
                         user.EnumChildWindows(window, children, 0)
                         state.append({"window": window, "uninstaller": is_uninstaller, "text": control_text(window), "controls": controls})

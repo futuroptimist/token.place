@@ -30,7 +30,7 @@ Secure peer-to-peer generative AI platform
 **Prerequisites**
 
 - **Python 3.11+** (3.11/3.12 are recommended for relay quickstart; see [macOS relay setup](#macos-relay-only-quick-start) below)
-- **Node.js 24 LTS** for root repository tooling (`nvm install && nvm use` selects the version pinned in [`.nvmrc`](.nvmrc)).
+- **Node.js 24 LTS** for root repository tooling. See [Node.js setup by platform](CONTRIBUTING.md#nodejs-setup-by-platform) to select the version pinned in [`.nvmrc`](.nvmrc).
 
 Create and activate a virtual environment before installing Python packages (recommended on all platforms, especially macOS where `pip` may be missing but `pip3` is available):
 

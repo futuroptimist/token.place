@@ -174,7 +174,7 @@ def test_failed_install_cannot_seed_a_cache(monkeypatch, tmp_path):
 
 def test_workflows_use_same_exact_cache_and_only_main_saves():
     jobs = []
-    for name, job in [("ci.yml", "test"), ("run-all-tests-pr.yml", "linux-run-all-tests")]:
+    for name, job in [("ci.yml", "test"), ("run-all-tests-pr.yml", "linux-test-shards")]:
         path = cache.ROOT / ".github" / "workflows" / name
         steps = yaml.safe_load(path.read_text())["jobs"][job]["steps"]
         restore, = (step for step in steps if step.get("uses") == "actions/cache/restore@v4")

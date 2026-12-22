@@ -4,6 +4,15 @@
 # Fail on errors, unset variables, and pipeline failures
 set -euo pipefail
 
+# Keep the unit collection intact: tests in that invocation may share fixtures
+# or process state. The remaining suites retain their original serial order.
+SUITE="${TOKENPLACE_TEST_SUITE:-all}"
+case "$SUITE" in
+    all|unit|remaining) ;;
+    *) echo "Invalid TOKENPLACE_TEST_SUITE: $SUITE" >&2; exit 2 ;;
+esac
+
+
 # Enable coverage collection if TEST_COVERAGE=1
 if [ "${TEST_COVERAGE:-0}" = "1" ]; then
     echo "Coverage mode enabled"
@@ -135,16 +144,12 @@ if [ -n "${TOKENPLACE_REAL_E2E_MODEL_PATH:-}" ]; then
 fi
 
 llama_cpp_runtime_available() {
-    "$PYTHON_CMD" - <<'PY'
-import importlib.util
-from pathlib import Path
-import sys
+    # Ignore the checkout's tracked shim and caller-supplied module paths.
+    # Import and initialize the installed backend, not merely its module spec.
+    "$PYTHON_CMD" -I - <<'PY'
+from llama_cpp import llama_cpp
 
-spec = importlib.util.find_spec("llama_cpp")
-origin = Path(getattr(spec, "origin", "") or "").resolve() if spec else None
-repo_shim = (Path.cwd() / "llama_cpp.py").resolve()
-
-sys.exit(0 if origin is not None and origin != repo_shim else 1)
+llama_cpp.llama_backend_init()
 PY
 }
 
@@ -173,104 +178,122 @@ run_test() {
 }
 
 # 1. Run main Python tests
-run_test "Python Unit Tests" "$PYTHON_CMD -m pytest tests/unit/ -v $COVERAGE_ARGS" "Testing individual components in isolation"
-
-# 2. Run integration tests if they exist
-if [ -d "tests/integration/" ]; then
-    run_test "Python Integration Tests" "$PYTHON_CMD -m pytest tests/integration/ -v $COVERAGE_ARGS" "Testing interactions between components"
+if [ "$SUITE" != remaining ]; then
+    run_test "Python Unit Tests" "$PYTHON_CMD -m pytest tests/unit/ -v $COVERAGE_ARGS" "Testing individual components in isolation"
 fi
 
-# 3. Run API tests
-run_test "API Tests" "$PYTHON_CMD -m pytest tests/test_api.py -v $COVERAGE_ARGS" "Testing API functionality and compatibility"
+if [ "$SUITE" != unit ]; then
 
-# 3a. Run relay API v1 lifecycle tests (registration, queueing, polling,
-# progress, cancellation, control, and eviction contracts).
-run_test "Relay API v1 Lifecycle Tests" "$PYTHON_CMD -m pytest tests/test_relay.py -v $COVERAGE_ARGS" "Testing the relay's API v1 registration/queue/lifecycle contract"
-
-# 3b. Run security audits (Bandit)
-run_test "Security Audit (Bandit)" "$PYTHON_CMD -m pytest tests/test_security_bandit.py -v $COVERAGE_ARGS" "Scanning the codebase for medium/high Bandit findings"
-
-# 4. Run crypto compatibility tests - simple
-run_test "Crypto Compatibility Tests (Simple)" "$PYTHON_CMD tests/test_crypto_compatibility_simple.py $COVERAGE_ARGS" "Testing cross-language compatibility for encryption (simple tests)"
-
-# 5. Run crypto compatibility tests - local
-run_test "Crypto Compatibility Tests (Local)" "$PYTHON_CMD tests/test_crypto_compatibility_local.py $COVERAGE_ARGS" "Testing cross-language compatibility for encryption (local tests)"
-
-# 6. Run crypto compatibility tests - Playwright
-run_test "Crypto Compatibility Tests (Playwright)" "$PYTHON_CMD -m pytest tests/test_crypto_compatibility_playwright.py -v $COVERAGE_ARGS" "Testing cross-language compatibility in browsers with Playwright"
-
-# 7. Run JavaScript tests
-run_test "JavaScript Tests" "npm run test:js" "Testing JavaScript functionality"
-
-# 7b. Test Raspberry Pi cgroup setup script
-run_test "Cgroup Setup Script Tests" "bash tests/test_cgroup.sh" "Validating prepare-pi-cgroups.sh logic"
-
-# 8. Run E2E tests
-if [ "${RUN_E2E:-0}" = "1" ]; then
-    run_test "End-to-End Tests" "$PYTHON_CMD -m pytest tests/test_e2e_*.py -v $COVERAGE_ARGS" "Testing complete workflows"
-else
-    echo "Skipping End-to-End Tests (set RUN_E2E=1 to enable)"
-fi
-
-# 8a. Always-on relay landing-page Markdown regression
-run_test \
-    "Relay Landing Page Markdown Rendering" \
-    "$PYTHON_CMD -m pytest -q tests/e2e/test_ui.py::test_markdown_rendering_stream_updates -x $COVERAGE_ARGS" \
-    "Verifying user and assistant fenced Markdown renders as safe code blocks"
-
-# 8b. Relay landing-page real desktop-bridge API v1 guardrail (requires local GGUF model path)
-if [ -n "${TOKENPLACE_REAL_E2E_MODEL_PATH:-}" ] && [ -f "${TOKENPLACE_REAL_E2E_MODEL_PATH}" ] && llama_cpp_runtime_available; then
-    # Use a tiny real GGUF model here so CI still validates true inference plumbing
-    # end-to-end instead of passing with a mock/stub-only desktop bridge path.
-    run_test \
-        "Relay Landing Page Real Desktop-Bridge API v1 Guardrail" \
-        "RUN_RELAY_REGISTRATION_TESTS=1 $PYTHON_CMD -m pytest tests/e2e/test_ui.py -v -k 'landing_chat_real_inference_with_desktop_bridge_api_v1' $COVERAGE_ARGS" \
-        "Verifying browser -> relay/API v1 -> desktop bridge runtime with non-streaming guardrails"
-elif [ -n "${TOKENPLACE_REAL_E2E_MODEL_PATH:-}" ] && [ -f "${TOKENPLACE_REAL_E2E_MODEL_PATH}" ]; then
-    echo "Skipping Relay Landing Page Real Desktop-Bridge API v1 Guardrail (real llama_cpp runtime is not importable in this environment)"
-else
-    echo "Skipping Relay Landing Page Real Desktop-Bridge API v1 Guardrail (set TOKENPLACE_REAL_E2E_MODEL_PATH to a local GGUF file to enable)"
-fi
-
-# 9. Run failure recovery tests
-if [ "${RUN_E2E:-0}" = "1" ]; then
-    run_test "Failure Recovery Tests" "$PYTHON_CMD -m pytest tests/test_failure_recovery.py -v $COVERAGE_ARGS" "Testing system resilience against errors"
-else
-    echo "Skipping Failure Recovery Tests (set RUN_E2E=1 to enable)"
-fi
-
-# 9b. Run stress tests
-if [ "${RUN_STRESS_TESTS:-0}" = "1" ]; then
-    run_test "Stress Tests" "$PYTHON_CMD -m pytest tests/test_stress_streaming.py -v $COVERAGE_ARGS" "Testing system performance under sustained load"
-    run_test "Performance Benchmarks" "$PYTHON_CMD -m pytest tests/test_performance_benchmarks.py -v $COVERAGE_ARGS" "Benchmarking encryption and decryption performance"
-else
-    echo "Skipping Stress Tests (set RUN_STRESS_TESTS=1 to enable)"
-fi
-
-# 10. Run DSPACE integration tests
-if [ -d "integration_tests/" ]; then
-    echo ""
-    echo "======================================================"
-    echo " Running DSPACE Integration Tests"
-    echo "======================================================"
-    echo "Testing token.place as a drop-in replacement for OpenAI in DSPACE"
-    echo ""
-
-    cd integration_tests
-    ./run_integration_test.sh
-    DSPACE_STATUS=$?
-    cd ..
-
-    if [ $DSPACE_STATUS -ne 0 ]; then
-        echo -e "\e[31m❌ DSPACE Integration Tests failed with exit code: $DSPACE_STATUS\e[0m"
-        FAILED_TESTS+=("DSPACE Integration Tests")
-    else
-        echo -e "\e[32m✅ DSPACE Integration Tests passed\e[0m"
+    # 2. Run integration tests if they exist
+    if [ -d "tests/integration/" ]; then
+        run_test "Python Integration Tests" "$PYTHON_CMD -m pytest tests/integration/ -v $COVERAGE_ARGS" "Testing interactions between components"
     fi
+
+    # 3. Run API tests
+    run_test "API Tests" "$PYTHON_CMD -m pytest tests/test_api.py -v $COVERAGE_ARGS" "Testing API functionality and compatibility"
+
+    # 3a. Run relay API v1 lifecycle tests (registration, queueing, polling,
+    # progress, cancellation, control, and eviction contracts).
+    run_test "Relay API v1 Lifecycle Tests" "$PYTHON_CMD -m pytest tests/test_relay.py -v $COVERAGE_ARGS" "Testing the relay's API v1 registration/queue/lifecycle contract"
+
+    # 3b. Run security audits (Bandit)
+    run_test "Security Audit (Bandit)" "$PYTHON_CMD -m pytest tests/test_security_bandit.py -v $COVERAGE_ARGS" "Scanning the codebase for medium/high Bandit findings"
+
+    # 4. Run crypto compatibility tests - simple
+    run_test "Crypto Compatibility Tests (Simple)" "$PYTHON_CMD tests/test_crypto_compatibility_simple.py $COVERAGE_ARGS" "Testing cross-language compatibility for encryption (simple tests)"
+
+    # 5. Run crypto compatibility tests - local
+    run_test "Crypto Compatibility Tests (Local)" "$PYTHON_CMD tests/test_crypto_compatibility_local.py $COVERAGE_ARGS" "Testing cross-language compatibility for encryption (local tests)"
+
+    # 6. Run crypto compatibility tests - Playwright
+    run_test "Crypto Compatibility Tests (Playwright)" "$PYTHON_CMD -m pytest tests/test_crypto_compatibility_playwright.py -v $COVERAGE_ARGS" "Testing cross-language compatibility in browsers with Playwright"
+
+    # 7. Run JavaScript tests
+    run_test "JavaScript Tests" "npm run test:js" "Testing JavaScript functionality"
+
+    # 7b. Test Raspberry Pi cgroup setup script
+    run_test "Cgroup Setup Script Tests" "bash tests/test_cgroup.sh" "Validating prepare-pi-cgroups.sh logic"
+
+    # 8. Run E2E tests
+    if [ "${RUN_E2E:-0}" = "1" ]; then
+        run_test "End-to-End Tests" "$PYTHON_CMD -m pytest tests/test_e2e_*.py -v $COVERAGE_ARGS" "Testing complete workflows"
+    else
+        echo "Skipping End-to-End Tests (set RUN_E2E=1 to enable)"
+    fi
+
+    # 8a. Always-on relay landing-page Markdown regression
+    run_test \
+        "Relay Landing Page Markdown Rendering" \
+        "$PYTHON_CMD -m pytest -q tests/e2e/test_ui.py::test_markdown_rendering_stream_updates -x $COVERAGE_ARGS" \
+        "Verifying user and assistant fenced Markdown renders as safe code blocks"
+
+    # 8b. Relay landing-page real desktop-bridge API v1 guardrail (requires local GGUF model path)
+    if [ -n "${TOKENPLACE_REAL_E2E_MODEL_PATH:-}" ] && [ -f "${TOKENPLACE_REAL_E2E_MODEL_PATH}" ] && llama_cpp_runtime_available; then
+        # Use a tiny real GGUF model here so CI still validates true inference plumbing
+        # end-to-end instead of passing with a mock/stub-only desktop bridge path.
+        real_guardrail="tests/e2e/test_ui.py::test_landing_chat_real_inference_with_desktop_bridge_api_v1"
+        required_pytest_plugin=""
+        if [ "${TOKENPLACE_REQUIRE_REAL_E2E:-0}" = 1 ]; then
+            required_pytest_plugin="-p scripts.ci_require_one_pytest_pass"
+        fi
+        run_test \
+            "Relay Landing Page Real Desktop-Bridge API v1 Guardrail" \
+            "RUN_RELAY_REGISTRATION_TESTS=1 $PYTHON_CMD -m pytest $required_pytest_plugin $real_guardrail -v $COVERAGE_ARGS" \
+            "Verifying browser -> relay/API v1 -> desktop bridge runtime with non-streaming guardrails"
+    elif [ "${TOKENPLACE_REQUIRE_REAL_E2E:-0}" = 1 ]; then
+        if [ -z "${TOKENPLACE_REAL_E2E_MODEL_PATH:-}" ] || [ ! -f "$TOKENPLACE_REAL_E2E_MODEL_PATH" ]; then
+            echo "Required real desktop-bridge GGUF model is missing" >&2
+        else
+            echo "Required real desktop-bridge native runtime is not importable" >&2
+        fi
+        exit 1
+    elif [ -n "${TOKENPLACE_REAL_E2E_MODEL_PATH:-}" ] && [ -f "${TOKENPLACE_REAL_E2E_MODEL_PATH}" ]; then
+        echo "Skipping Relay Landing Page Real Desktop-Bridge API v1 Guardrail (real llama_cpp runtime is not importable in this environment)"
+    else
+        echo "Skipping Relay Landing Page Real Desktop-Bridge API v1 Guardrail (set TOKENPLACE_REAL_E2E_MODEL_PATH to a local GGUF file to enable)"
+    fi
+
+    # 9. Run failure recovery tests
+    if [ "${RUN_E2E:-0}" = "1" ]; then
+        run_test "Failure Recovery Tests" "$PYTHON_CMD -m pytest tests/test_failure_recovery.py -v $COVERAGE_ARGS" "Testing system resilience against errors"
+    else
+        echo "Skipping Failure Recovery Tests (set RUN_E2E=1 to enable)"
+    fi
+
+    # 9b. Run stress tests
+    if [ "${RUN_STRESS_TESTS:-0}" = "1" ]; then
+        run_test "Stress Tests" "$PYTHON_CMD -m pytest tests/test_stress_streaming.py -v $COVERAGE_ARGS" "Testing system performance under sustained load"
+        run_test "Performance Benchmarks" "$PYTHON_CMD -m pytest tests/test_performance_benchmarks.py -v $COVERAGE_ARGS" "Benchmarking encryption and decryption performance"
+    else
+        echo "Skipping Stress Tests (set RUN_STRESS_TESTS=1 to enable)"
+    fi
+
+    # 10. Run DSPACE integration tests
+    if [ -d "integration_tests/" ]; then
+        echo ""
+        echo "======================================================"
+        echo " Running DSPACE Integration Tests"
+        echo "======================================================"
+        echo "Testing token.place as a drop-in replacement for OpenAI in DSPACE"
+        echo ""
+
+        cd integration_tests
+        ./run_integration_test.sh
+        DSPACE_STATUS=$?
+        cd ..
+
+        if [ $DSPACE_STATUS -ne 0 ]; then
+            echo -e "\e[31m❌ DSPACE Integration Tests failed with exit code: $DSPACE_STATUS\e[0m"
+            FAILED_TESTS+=("DSPACE Integration Tests")
+        else
+            echo -e "\e[32m✅ DSPACE Integration Tests passed\e[0m"
+        fi
+    fi
+
 fi
 
 # Generate coverage report if enabled
-if [ "$COVERAGE_MODE" = true ]; then
+if [ "$COVERAGE_MODE" = true ] && [ "$SUITE" = all ]; then
     coverage xml
 fi
 

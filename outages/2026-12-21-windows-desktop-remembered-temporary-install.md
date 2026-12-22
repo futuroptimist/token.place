@@ -22,10 +22,10 @@ NSIS restores a remembered installation destination without checking whether the
 
 ## Fix and prevention (pending)
 
-- **Prevent:** Reject temporary destinations before either installer format modifies or removes an installation. Keep the runtime refusal and installer ownership checks; do not silently take over a different installation.
-- **Detect:** Keep routine installer, packaging, and GPU test destinations durable and isolated. Add a separate regression for a remembered or registered temporary directory, including the ordinary EXE flow without an explicit destination. Verify refusal preserves existing files and registration.
-- **Detect:** Validate the proposed change on physical Windows before merge with an isolated fixture. Verify safe handling of the remembered temporary target, durable installation and launch, preservation of existing models and settings, successful Start Operator using the packaged runtime, and supported EXE/MSI upgrade and downgrade paths. Check the exact app version and durable installed executable, registry, and shortcut identity.
-- **Mitigate:** Give users an actionable way to recover to a verified durable destination without automatically claiming another installation or altering models and settings.
-- After review and merge, build and validate a new candidate without publishing. Publication remains a separate decision.
+- **Prevent:** Reject temporary destinations before either installer format modifies or removes an installation. Keep the runtime refusal and installer ownership checks; do not silently take over a different installation. [Private tracking: K-523](https://kepler-projects.futuroptimist.chatgpt.site/#K-523).
+- **Detect:** Keep routine installer, packaging, and GPU test destinations durable and isolated. Add a separate regression for a remembered or registered temporary directory, including the ordinary EXE flow without an explicit destination. Verify refusal preserves existing files and registration. [Private tracking: K-524](https://kepler-projects.futuroptimist.chatgpt.site/#K-524).
+- **Detect:** Validate the proposed change on physical Windows before merge with an isolated fixture. Verify safe handling of the remembered temporary target, durable installation and launch, preservation of existing models and settings, successful Start Operator using the packaged runtime, and supported EXE/MSI upgrade and downgrade paths. Check the exact app version and durable installed executable, registry, and shortcut identity. [Private tracking: K-525](https://kepler-projects.futuroptimist.chatgpt.site/#K-525).
+- **Mitigate:** Give users an actionable way to recover to a verified durable destination without automatically claiming another installation or altering models and settings. [Private tracking: K-526](https://kepler-projects.futuroptimist.chatgpt.site/#K-526).
+- After review and merge, build and validate a new candidate without publishing. Publication remains a separate decision. [Private tracking: K-370](https://kepler-projects.futuroptimist.chatgpt.site/#K-370).
 
 No fix or successful device retest is claimed in this entry.

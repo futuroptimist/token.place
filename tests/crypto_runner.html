@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Crypto Test Runner</title>
+    <!-- Include Crypto-JS and JSEncrypt from local node_modules for offline testing -->
+    <script src="../node_modules/crypto-js/crypto-js.js"></script>
+    <script src="../node_modules/jsencrypt/bin/jsencrypt.min.js"></script>
+    <script>
+        console.log(`JSEncrypt type immediately after script tag: ${typeof window.JSEncrypt}`);
+        if (typeof window.JSEncrypt !== 'function') {
+            console.error('JSEncrypt failed to initialize or attach to window.');
+            // You could try checking for errors specific to script loading here,
+            // but browser security might limit access to detailed error info.
+        }
+    </script>
+</head>
+<body>
+    <h1>Crypto Test Runner</h1>
+    <p>This page is used by Playwright tests to execute browser-based JavaScript crypto operations.</p>
+    <script>
+        // Placeholder for functions called by Playwright's page.evaluate()
+        console.log("Crypto Runner loaded.");
+    </script>
+</body>
+</html>

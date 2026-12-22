@@ -1,0 +1,3 @@
+"""
+token.place test package.
+"""

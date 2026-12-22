@@ -545,35 +545,44 @@ def test_run_all_tests_pr_workflow_exists_and_triggers_on_prs() -> None:
     ), "run-all-tests-pr.yml should support manual reruns when diagnosing PR CI."
 
 
-def test_run_all_tests_pr_workflow_has_visible_linux_job_only() -> None:
+def test_run_all_tests_pr_preserves_required_linux_gate() -> None:
     jobs = _run_all_tests_jobs()
-
-    assert (
-        "linux-run-all-tests" in jobs
-    ), "run_all_tests PR workflow must have a Linux job"
-    assert (
-        "macos-run-all-tests" not in jobs
-    ), "run_all_tests PR workflow must not duplicate the full suite on macOS"
-    assert jobs["linux-run-all-tests"]["name"] == "Linux run_all_tests.sh"
-    assert jobs["linux-run-all-tests"]["runs-on"] == "ubuntu-latest"
-    assert len(jobs) == 1, (
-        "The PR workflow should expose one Linux full-suite job, not a replacement "
-        "full-suite matrix on non-Linux runners."
-    )
+    assert set(jobs) == {"linux-run-all-tests", "linux-test-shards"}
+    gate = jobs["linux-run-all-tests"]
+    assert gate["name"] == "Linux run_all_tests.sh"
+    assert gate["runs-on"] == "ubuntu-latest"
+    assert gate["needs"] == "linux-test-shards"
+    assert gate["if"] == "${{ always() }}"
+    check = _workflow_step_by_name(gate, "Require both Linux shards to succeed")
+    assert check["env"]["SHARD_RESULT"] == "${{ needs.linux-test-shards.result }}"
+    assert check["run"] == 'test "$SHARD_RESULT" = success'
 
 
-def test_linux_run_all_tests_pr_job_invokes_the_full_suite() -> None:
+def test_linux_run_all_tests_pr_shards_and_combined_coverage() -> None:
     jobs = _run_all_tests_jobs()
-    job_run = _step_runs(jobs["linux-run-all-tests"])
-
-    assert "./run_all_tests.sh" in job_run, (
-        "linux-run-all-tests must invoke ./run_all_tests.sh directly so green "
-        "means the suite actually ran."
-    )
-    assert "GITHUB_STEP_SUMMARY" in job_run, (
-        "linux-run-all-tests must append run_all_tests pass/fail context to the "
-        "job summary for PR diagnosis."
-    )
+    shards = jobs["linux-test-shards"]
+    assert shards["strategy"] == {"fail-fast": "false", "matrix": {"suite": ["unit", "remaining"]}}
+    assert shards["env"]["TOKENPLACE_TEST_SUITE"] == "${{ matrix.suite }}"
+    assert shards["env"]["TOKENPLACE_REQUIRE_REAL_E2E"] == "1"
+    assert "./run_all_tests.sh" in _step_runs(shards)
+    assert "PIPESTATUS[0]" in _step_runs(shards)
+    upload = _workflow_step_by_name(shards, "Upload exact-head shard coverage")
+    assert upload["with"]["name"] == "linux-test-coverage-${{ matrix.suite }}-${{ github.run_attempt }}"
+    assert upload["with"]["if-no-files-found"] == "error"
+    gate = jobs["linux-run-all-tests"]
+    for suite in ("unit", "remaining"):
+        download = _workflow_step_by_name(gate, f"Download {suite} shard coverage")
+        assert download["with"] == {
+            "name": f"linux-test-coverage-{suite}-${{{{ github.run_attempt }}}}",
+            "path": f"shard-coverage/{suite}",
+        }
+    combine = _workflow_step_by_name(gate, "Verify and combine both shard reports")["run"]
+    assert 'test "$sha" = "$GITHUB_SHA"' in combine
+    assert 'test "$(cat "$dir/source")" = "$sha"' in combine
+    assert 'test -s "$dir/data"' in combine
+    assert "coverage combine .coverage.unit .coverage.remaining" in combine
+    assert "coverage xml -o coverage.xml" in combine
+    assert "GITHUB_STEP_SUMMARY" in combine
 
 
 def test_run_all_tests_pr_has_path_gated_macos_metal_bootstrap() -> None:
@@ -635,10 +644,8 @@ def test_run_all_tests_pr_linux_job_is_independent_of_macos_gate() -> None:
     workflow_data = _run_all_tests_workflow()
     linux_job = workflow_data["jobs"]["linux-run-all-tests"]
 
-    assert "needs" not in linux_job, (
-        "linux-run-all-tests should start independently and must not wait for the "
-        "macOS Metal detector or gated macOS job."
-    )
+    assert linux_job["needs"] == "linux-test-shards"
+    assert "needs" not in workflow_data["jobs"]["linux-test-shards"]
 
 
 def test_run_all_tests_pr_macos_metal_detector_path_contract() -> None:
@@ -714,6 +721,8 @@ def test_run_all_tests_pr_jobs_have_no_green_reboot_or_cgroup_skip_path() -> Non
 
 def test_run_all_tests_pr_tiny_gguf_path_is_absolute_workspace_path() -> None:
     for job_name, job in _run_all_tests_jobs().items():
+        if job_name == "linux-run-all-tests":
+            continue  # Aggregate coverage only; real GGUF is required in the worker.
         env = job.get("env", {})
         assert (
             env.get("TOKENPLACE_REAL_E2E_MODEL_PATH")

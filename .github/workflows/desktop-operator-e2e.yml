@@ -227,6 +227,17 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Cache Windows packaged E2E Rust dependencies
+        uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          key: windows-x64-packaged-e2e
+          workspaces: desktop-tauri/src-tauri -> target
+          # Recompile the current app and produce both installer bundles on every run.
+          cache-workspace-crates: 'false'
+          cache-bin: 'false'
+          # Only main/master push runs seed the dependency cache; PRs only restore.
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') }}
+
       - name: Run Windows packaged-start unit regressions with poisoned host Python state
         shell: pwsh
         env:

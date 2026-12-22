@@ -73,6 +73,17 @@ def test_shards_replay_all_commands_in_order(tmp_path):
         assert any("landing_chat_real_inference_with_desktop_bridge_api_v1" in line for line in rest_cmds)
 
 
+def test_required_pytest_plugin_only_targets_the_real_guardrail(tmp_path):
+    bins = _fixture(tmp_path)
+    result, calls = _run(tmp_path, bins, "remaining", TOKENPLACE_REQUIRE_REAL_E2E="1")
+    assert result.returncode == 0
+    (required_call,) = [call for call in calls if "ci_require_one_pytest_pass" in call]
+    assert "tests/e2e/test_ui.py::test_landing_chat_real_inference_with_desktop_bridge_api_v1" in required_call
+    optional, calls = _run(tmp_path, bins, "remaining")
+    assert optional.returncode == 0
+    assert all("ci_require_one_pytest_pass" not in call for call in calls)
+
+
 def test_shards_fail_closed(tmp_path):
     bins = _fixture(tmp_path)
     typo, calls = _run(tmp_path, bins, "remainng")

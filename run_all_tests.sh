@@ -231,9 +231,14 @@ if [ "$SUITE" != unit ]; then
     if [ -n "${TOKENPLACE_REAL_E2E_MODEL_PATH:-}" ] && [ -f "${TOKENPLACE_REAL_E2E_MODEL_PATH}" ] && llama_cpp_runtime_available; then
         # Use a tiny real GGUF model here so CI still validates true inference plumbing
         # end-to-end instead of passing with a mock/stub-only desktop bridge path.
+        real_guardrail="tests/e2e/test_ui.py::test_landing_chat_real_inference_with_desktop_bridge_api_v1"
+        required_pytest_plugin=""
+        if [ "${TOKENPLACE_REQUIRE_REAL_E2E:-0}" = 1 ]; then
+            required_pytest_plugin="-p scripts.ci_require_one_pytest_pass"
+        fi
         run_test \
             "Relay Landing Page Real Desktop-Bridge API v1 Guardrail" \
-            "RUN_RELAY_REGISTRATION_TESTS=1 $PYTHON_CMD -m pytest tests/e2e/test_ui.py -v -k 'landing_chat_real_inference_with_desktop_bridge_api_v1' $COVERAGE_ARGS" \
+            "RUN_RELAY_REGISTRATION_TESTS=1 $PYTHON_CMD -m pytest $required_pytest_plugin $real_guardrail -v $COVERAGE_ARGS" \
             "Verifying browser -> relay/API v1 -> desktop bridge runtime with non-streaming guardrails"
     elif [ "${TOKENPLACE_REQUIRE_REAL_E2E:-0}" = 1 ]; then
         if [ -z "${TOKENPLACE_REAL_E2E_MODEL_PATH:-}" ] || [ ! -f "$TOKENPLACE_REAL_E2E_MODEL_PATH" ]; then

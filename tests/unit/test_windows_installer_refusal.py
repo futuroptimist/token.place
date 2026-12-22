@@ -478,3 +478,60 @@ def test_native_windows_validation_uses_a_durable_disposable_parent(monkeypatch,
     monkeypatch.setenv("LOCALAPPDATA", str(temp / "nested"))
     with pytest.raises(validator.ValidationError, match="under temporary storage"):
         validator.durable_windows_install_parent()
+
+
+@pytest.mark.parametrize("local", ["", "relative-local-appdata"])
+def test_durable_destination_requires_absolute_localappdata(monkeypatch, local):
+    from scripts import validate_windows_desktop_release_artifacts as validator
+
+    monkeypatch.setenv("LOCALAPPDATA", local)
+    with pytest.raises(validator.ValidationError, match="LOCALAPPDATA must name an absolute"):
+        validator.durable_windows_install_parent()
+
+
+def test_durable_destination_rejects_windows_temp_even_when_temp_is_redirected(monkeypatch, tmp_path):
+    from scripts import validate_windows_desktop_release_artifacts as validator
+
+    windows = tmp_path / "Windows"
+    local = windows / "Temp" / "redirected-local"
+    redirected = tmp_path / "RedirectedTemp"
+    monkeypatch.setenv("SystemRoot", str(windows))
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    monkeypatch.setenv("TEMP", str(redirected))
+    monkeypatch.setenv("TMP", str(redirected))
+    monkeypatch.setattr(validator.tempfile, "gettempdir", lambda: str(redirected))
+
+    with pytest.raises(validator.ValidationError, match="under temporary storage"):
+        validator.durable_windows_install_parent()
+    assert not local.exists()
+
+
+def test_windows_exe_validation_materializes_under_durable_parent_and_cleans_up(monkeypatch, tmp_path):
+    from scripts import validate_windows_desktop_release_artifacts as validator
+
+    durable = tmp_path / "durable"
+    durable.mkdir()
+    installer = tmp_path / "token-place-0.1.25-x64-setup.exe"
+    installer.touch()
+    destinations, cleaned = [], []
+
+    def materialize(artifact, destination):
+        assert artifact == installer
+        assert destination.parent.parent == durable
+        destinations.append(destination)
+        return lambda: cleaned.append(destination)
+
+    def validate_runtime(runtime, manifest):
+        assert runtime == destinations[0] / "python-runtime"
+        raise validator.ValidationError("fixture runtime failure")
+
+    monkeypatch.setattr(validator.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(validator, "durable_windows_install_parent", lambda: durable)
+    monkeypatch.setattr(validator, "_run_extract", materialize)
+    monkeypatch.setattr(validator, "_find_runtime", lambda destination: destination / "python-runtime")
+    monkeypatch.setattr(validator, "_validate_runtime_tree", validate_runtime)
+
+    with pytest.raises(validator.ValidationError, match="fixture runtime failure"):
+        validator.validate_artifact(installer, "0.1.25", "NSIS", {})
+    assert cleaned == destinations
+    assert len(destinations) == 1 and not destinations[0].exists()

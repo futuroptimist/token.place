@@ -47,18 +47,20 @@ jobs:
           echo "Cgroup configuration updated. Reboot runner and re-run job." >> "$GITHUB_STEP_SUMMARY"
           echo "Cgroup configuration updated. Hosted CI cannot reboot in-job, so this run must fail instead of skipping run_all_tests.sh." >&2
           exit 1
-      - name: Validate dependency compatibility
-        run: python scripts/validate_dependencies.py
-        if: steps.prep.outputs.rc != '2'
-      - name: Install Python dependencies
+      - name: Install and validate isolated Python dependencies
         if: steps.prep.outputs.rc != '2'
         env:
           # Hosted runners can have different CPU instruction sets. Do not reuse
           # a native-tuned llama.cpp wheel built on another runner.
           CMAKE_ARGS: '-DGGML_NATIVE=OFF'
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install --no-cache-dir --no-binary=llama-cpp-python -r requirements.txt
+          set -euo pipefail
+          ci_venv="$(mktemp -d "$RUNNER_TEMP/tokenplace-python.XXXXXX")"
+          python -m venv "$ci_venv"
+          "$ci_venv/bin/python" -m pip install --upgrade pip
+          "$ci_venv/bin/python" -m pip install --no-cache-dir --no-binary=llama-cpp-python -r requirements.txt
+          "$ci_venv/bin/python" scripts/validate_dependencies.py --installed
+          printf '%s\n' "$ci_venv/bin" >> "$GITHUB_PATH"
       - name: Install Valkey integration-test server
         if: steps.prep.outputs.rc != '2'
         run: |

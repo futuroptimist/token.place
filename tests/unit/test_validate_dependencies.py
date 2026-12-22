@@ -2,6 +2,8 @@ import sys
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 import scripts.validate_dependencies as vd
@@ -144,7 +146,7 @@ def test_main_success(monkeypatch):
     monkeypatch.setattr(vd, "validate_dependencies", lambda: True)
     exits = []
     monkeypatch.setattr(sys, "exit", lambda c: exits.append(c))
-    vd.main()
+    vd.main([])
     assert exits == [0]
 
 
@@ -152,7 +154,7 @@ def test_main_failure(monkeypatch):
     monkeypatch.setattr(vd, "validate_dependencies", lambda: False)
     exits = []
     monkeypatch.setattr(sys, "exit", lambda c: exits.append(c))
-    vd.main()
+    vd.main([])
     assert exits == [1]
 
 
@@ -163,3 +165,58 @@ def test_main_called_via_exec(monkeypatch):
     compiled = compile(code, vd.__file__, "exec")
     exec(compiled, {"main": vd.main})
     assert called == [True]
+
+
+def test_installed_validates_exact_interpreter_without_reinstall(monkeypatch):
+    monkeypatch.setattr(vd.sys, "prefix", "/isolated env")
+    monkeypatch.setattr(vd.sys, "base_prefix", "/base")
+    monkeypatch.setattr(vd.sys, "executable", "/isolated env/bin/python")
+    with patch.object(vd, "run_command", side_effect=[
+        (True, "No broken requirements found.", ""),
+        (True, "Version: 8.1.0", ""),
+        (True, "Version: 0.7.1", ""),
+        (True, "Version: 1.40.0", ""),
+    ]) as run:
+        assert vd.validate_installed_dependencies() is True
+    assert [args[0] for args, _ in run.call_args_list] == [
+        ["/isolated env/bin/python", "-m", "pip", *command]
+        for command in (
+            ["check"], ["show", "pytest"], ["show", "pytest-playwright"], ["show", "playwright"]
+        )
+    ]
+
+
+def test_installed_rejects_base_python(monkeypatch):
+    monkeypatch.setattr(vd.sys, "prefix", vd.sys.base_prefix)
+    with patch.object(vd, "run_command") as run:
+        assert vd.validate_installed_dependencies() is False
+    run.assert_not_called()
+
+
+def test_installed_rejects_broken_dependencies(monkeypatch):
+    monkeypatch.setattr(vd.sys, "prefix", "/isolated")
+    monkeypatch.setattr(vd.sys, "base_prefix", "/base")
+    with patch.object(vd, "run_command", return_value=(False, "dependency is missing", "")) as run:
+        assert vd.validate_installed_dependencies() is False
+    run.assert_called_once_with([vd.sys.executable, "-m", "pip", "check"])
+
+
+def test_main_installed_uses_no_standalone_install(monkeypatch):
+    exits = []
+    monkeypatch.setattr(vd.sys, "exit", exits.append)
+    with patch.object(vd, "validate_installed_dependencies", return_value=True) as installed:
+        with patch.object(vd, "validate_dependencies") as standalone:
+            vd.main(["--installed"])
+    installed.assert_called_once()
+    standalone.assert_not_called()
+    assert exits == [0]
+
+
+@pytest.mark.parametrize("output", [
+    (False, "", "pytest missing"),
+    (True, "Name: pytest", ""),
+    (True, "Version: unknown", ""),
+])
+def test_critical_versions_reject_missing_or_invalid_pytest(monkeypatch, output):
+    monkeypatch.setattr(vd, "run_command", lambda *_: output)
+    assert vd.validate_critical_versions(["python", "-m", "pip"]) is False

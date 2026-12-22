@@ -6,6 +6,8 @@ This script checks that all dependencies in requirements.txt can be installed
 together without conflicts, and validates specific compatibility requirements.
 """
 
+import argparse
+import re
 import subprocess
 import sys
 import tempfile
@@ -87,46 +89,67 @@ def validate_dependencies():
 
         print("✅ All dependencies installed successfully!")
 
-        # Validate specific critical dependencies
-        print("🧪 Validating critical dependency versions...")
+        return validate_critical_versions(shlex.split(pip_cmd))
 
-        # Check pytest version
-        success, stdout, stderr = run_command(f"{pip_cmd} show pytest")
-        if success and "Version:" in stdout:
-            version_line = [line for line in stdout.split('\n') if line.startswith('Version:')][0]
-            pytest_version = version_line.split(':')[1].strip()
-            print(f"  📌 pytest: {pytest_version}")
 
-            # Check if pytest version is >= 8.1 (required by pytest-benchmark 5.1.0+)
-            major, minor = map(int, pytest_version.split('.')[:2])
-            if major < 8 or (major == 8 and minor < 1):
-                print(f"❌ pytest version {pytest_version} is too old! pytest-benchmark 5.1.0+ requires pytest>=8.1")
+def validate_critical_versions(pip_cmd):
+    """Check tooling compatibility using the selected interpreter."""
+    print("🧪 Validating critical dependency versions...")
+    for package in ("pytest", "pytest-playwright", "playwright"):
+        success, stdout, stderr = run_command([*pip_cmd, "show", package])
+        version = next(
+            (line.partition(":")[2].strip() for line in stdout.splitlines()
+             if line.startswith("Version:")),
+            "",
+        )
+        if not success or not version:
+            if package == "pytest":
+                print(f"❌ Could not read pytest version: {stderr}")
+                return False
+            # These versions were informational in the standalone check.
+            continue
+        print(f"  📌 {package}: {version}")
+        if package == "pytest":
+            match = re.match(r"^(\d+)\.(\d+)", version)
+            if not match or tuple(map(int, match.groups())) < (8, 1):
+                print(
+                    f"❌ pytest version {version} is incompatible! "
+                    "pytest-benchmark 5.1.0+ requires pytest>=8.1"
+                )
                 return False
 
-        # Check pytest-playwright version
-        success, stdout, stderr = run_command(f"{pip_cmd} show pytest-playwright")
-        if success and "Version:" in stdout:
-            version_line = [line for line in stdout.split('\n') if line.startswith('Version:')][0]
-            version = version_line.split(':')[1].strip()
-            print(f"  📌 pytest-playwright: {version}")
+    print("✅ All dependency versions look good!")
+    return True
 
-        # Check playwright version
-        success, stdout, stderr = run_command(f"{pip_cmd} show playwright")
-        if success and "Version:" in stdout:
-            version_line = [line for line in stdout.split('\n') if line.startswith('Version:')][0]
-            version = version_line.split(':')[1].strip()
-            print(f"  📌 playwright: {version}")
 
-        print("✅ All dependency versions look good!")
-        return True
+def validate_installed_dependencies():
+    """Validate the isolated environment populated by the CI install step."""
+    if sys.prefix == sys.base_prefix:
+        print("❌ --installed requires an isolated Python virtual environment")
+        return False
+    pip_cmd = [sys.executable, "-m", "pip"]
+    success, stdout, stderr = run_command([*pip_cmd, "check"])
+    if not success:
+        print("❌ Installed dependency check failed!")
+        print(stdout, stderr)
+        return False
+    return validate_critical_versions(pip_cmd)
 
-def main():
-    """Main function."""
+
+def main(argv=None):
+    """Validate a standalone installation or the isolated CI environment."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--installed", action="store_true",
+        help="check the current isolated virtualenv without reinstalling dependencies",
+    )
+    args = parser.parse_args(argv)
     print("=" * 60)
     print(" Dependency Compatibility Validator")
     print("=" * 60)
 
-    success = validate_dependencies()
+    success = (validate_installed_dependencies() if args.installed
+               else validate_dependencies())
 
     if success:
         print("\n🎉 All dependencies are compatible!")

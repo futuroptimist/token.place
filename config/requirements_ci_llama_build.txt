@@ -1,0 +1,8 @@
+# Build tools for the opt-in Linux CPU-wheel cache only, not app dependencies.
+# Keep complete on Python 3.12: the builder installs these without dependency
+# resolution, and checks the resulting environment before building the wheel.
+scikit-build-core==1.2.1
+packaging==25.0
+pathspec==0.12.1
+cmake==4.5.1
+ninja==1.13.0

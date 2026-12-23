@@ -7,6 +7,20 @@
 
 int wmain(int argc, wchar_t** argv) {
     try {
+        if (argc == 3 && tp::equal(argv[1], L"--assert-network-canonical")) {
+            const std::wstring path(argv[2]);
+            tp::require(path.rfind(L"\\\\127.0.0.1\\", 0) == 0);
+            HANDLE handle = CreateFileW(path.c_str(), 0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+            tp::require(handle != INVALID_HANDLE_VALUE);
+            wchar_t buffer[32768];
+            const auto guid = GetFinalPathNameByHandleW(handle, buffer, 32768, VOLUME_NAME_GUID);
+            CloseHandle(handle);
+            tp::require(guid == 0);
+            tp::require(tp::canonical(path).rfind(L"\\\\?\\UNC\\", 0) == 0);
+            return 0;
+        }
         tp::require(argc == 2);
         const tp::wstring a = L"\\\\?\\Volume{test}\\a", b = L"\\\\?\\Volume{test}\\b";
         int cases = 0;

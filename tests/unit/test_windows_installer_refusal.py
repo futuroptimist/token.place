@@ -779,3 +779,19 @@ def test_gpu_restore_exception_fails_successful_workload_and_retains_installer(m
     assert exc.value is restoration
     assert len(calls) == 2
     assert len(list(tmp_path.glob("token-place-rtx-installed-*/uninstall.exe"))) == 1
+
+
+def test_live_unc_fixture_is_hosted_loopback_only_and_failure_is_not_a_skip():
+    fixture = (ROOT / "desktop-tauri/scripts/test_windows_unc_temp.ps1").read_text()
+    workflow = (ROOT / ".github/workflows/desktop-operator-e2e.yml").read_text()
+    guard = fixture.index("$env:RUNNER_ENVIRONMENT -cne 'github-hosted'")
+    assert guard < fixture.index("New-SmbShare") < fixture.index("New-SmbMapping")
+    assert r"'\\127.0.0.1\' + $share" in fixture
+    assert "-FullAccess $account -Temporary" in fixture
+    assert "-RemotePath $unc -Persistent $false" in fixture
+    assert 'Assert-Probe \'unc-temp-refuses-mapped-missing\'' in fixture
+    assert 'Assert-Probe \'mapped-temp-refuses-unc-missing\'' in fixture
+    assert fixture.index("Remove-SmbMapping") < fixture.index("Remove-SmbShare") < fixture.index("Remove-Item -LiteralPath $root")
+    assert "if ($primary) { throw $primary }" in fixture
+    assert "if ($issues.Count) { throw" in fixture
+    assert "continue-on-error" not in workflow.split("Test UNC TEMP ownership on a disposable loopback share", 1)[1].split("- name:", 1)[0]

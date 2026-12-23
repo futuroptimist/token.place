@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import json
 import os
 import re
@@ -293,33 +294,66 @@ def snapshot_nsis_location():
         return None
 
 
-def restore_nsis_location(destination: Path, previous) -> None:
+def restore_nsis_location(destination: Path, previous) -> bool:
     if sys.platform != "win32":
-        return
+        return True
     import winreg
 
     uninstall = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\token.place desktop"
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, uninstall):
             # No registry restoration until standalone uninstall removed the owner.
-            return
+            return False
     except FileNotFoundError:
         pass
     key = r"Software\token\token.place desktop"
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key, 0, winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as handle:
             value, kind = winreg.QueryValueEx(handle, "")
-            if kind != winreg.REG_SZ or Path(value) != destination.resolve():
-                return
+            if not isinstance(value, str):
+                return False
+            if Path(value) != destination.resolve():
+                return True
+            if kind != winreg.REG_SZ:
+                return False
             if previous is None:
                 winreg.DeleteValue(handle, "")
             else:
                 winreg.SetValueEx(handle, "", 0, previous[1], previous[0])
     except FileNotFoundError:
-        return
+        return True
+    return True
 
 
-def _run_extract(artifact: Path, dest: Path):
+@contextmanager
+def nsis_recovery_directory(prefix: str, parent: Path):
+    """Keep each native install recoverable until its cleanup is verified."""
+    root = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
+    removable = False
+
+    def verify_cleanup():
+        nonlocal removable
+        removable = True
+
+    primary_error = False
+    try:
+        yield root, verify_cleanup
+    except BaseException:
+        primary_error = True
+        raise
+    finally:
+        if removable:
+            try:
+                shutil.rmtree(root)
+            except OSError as exc:
+                if not primary_error:
+                    raise
+                print(f"warning: NSIS recovery-directory removal also failed: {exc}", file=sys.stderr)
+        else:
+            print(f"warning: NSIS cleanup unverified; retained recovery directory: {root}", file=sys.stderr)
+
+
+def _run_extract(artifact: Path, dest: Path, *, verify_cleanup=None):
     if artifact.is_dir():
         # Directory inputs are explicitly pre-materialized fixture/inspection trees,
         # not real MSI/NSIS installers.
@@ -345,7 +379,9 @@ def _run_extract(artifact: Path, dest: Path):
 
         def cleanup():
             if _cleanup_nsis_install(dest_abs):
-                restore_nsis_location(dest_abs, previous)
+                restored = restore_nsis_location(dest_abs, previous)
+                if restored and verify_cleanup is not None:
+                    verify_cleanup()
 
         try:
             _run_native_materializer(nsis_install_command(artifact_abs, dest_abs), artifact, dest)
@@ -441,18 +477,30 @@ def validate_artifact(artifact: Path, expected: str, kind: str, manifest: dict) 
             pattern = rf'.*{re.escape(expected)}.*setup.*\.exe$'
         if not re.fullmatch(pattern, name, re.IGNORECASE):
             raise ValidationError(f'{kind} filename does not match expected version {expected}: {artifact.name}')
-    # MSI administrative extraction and directory fixtures are not real installs.
-    parent = durable_windows_install_parent() if artifact.suffix.lower() == '.exe' and not artifact.is_dir() and platform.system() == 'Windows' else None
-    with tempfile.TemporaryDirectory(prefix=f'token-place-{kind}-', dir=parent) as td:
-        dest = Path(td) / 'extract'
+    def validate(dest: Path, verify_cleanup=None):
         dest.mkdir()
-        cleanup = _run_extract(artifact, dest)
+        cleanup = (_run_extract(artifact, dest) if verify_cleanup is None
+                   else _run_extract(artifact, dest, verify_cleanup=verify_cleanup))
         try:
             runtime = _find_runtime(dest)
             _validate_runtime_tree(runtime, manifest)
             _validate_version_metadata(artifact, dest, expected, kind)
-        finally:
+        except BaseException:
+            try:
+                cleanup()
+            except Exception as cleanup_exc:
+                print(f"warning: NSIS validation cleanup also failed: {cleanup_exc}", file=sys.stderr)
+            raise
+        else:
             cleanup()
+
+    # MSI administrative extraction and directory fixtures are not real installs.
+    if artifact.suffix.lower() == '.exe' and not artifact.is_dir() and platform.system() == 'Windows':
+        with nsis_recovery_directory(f'token-place-{kind}-', durable_windows_install_parent()) as (root, verify_cleanup):
+            validate(root / 'extract', verify_cleanup)
+    else:
+        with tempfile.TemporaryDirectory(prefix=f'token-place-{kind}-') as td:
+            validate(Path(td) / 'extract')
 
 
 def main(argv: list[str] | None = None) -> int:

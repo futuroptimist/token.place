@@ -9,7 +9,6 @@ import json
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -111,14 +110,13 @@ def run_installed_hardware_gate(
     installer: Path, model: Path, context_tier: str
 ) -> None:
     from scripts.validate_windows_desktop_release_artifacts import (
-        durable_windows_install_parent, restore_nsis_location, snapshot_nsis_location,
+        durable_windows_install_parent, nsis_recovery_directory, restore_nsis_location, snapshot_nsis_location,
     )
 
     model = validate_canonical_model(model)
-    with tempfile.TemporaryDirectory(
-        prefix="token-place-rtx-installed-", dir=durable_windows_install_parent()
-    ) as temp:
-        install_root = Path(temp)
+    with nsis_recovery_directory(
+        "token-place-rtx-installed-", durable_windows_install_parent()
+    ) as (install_root, verify_cleanup):
         previous = snapshot_nsis_location()
         primary_exc: BaseException | None = None
         try:
@@ -140,8 +138,9 @@ def run_installed_hardware_gate(
             raise
         finally:
             try:
-                if _uninstall_installed_package(install_root, primary_exc):
-                    restore_nsis_location(install_root, previous)
+                if (_uninstall_installed_package(install_root, primary_exc)
+                        and restore_nsis_location(install_root, previous)):
+                    verify_cleanup()
             except Exception as cleanup_exc:
                 if primary_exc is None:
                     raise

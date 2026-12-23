@@ -534,7 +534,8 @@ def test_durable_destination_rejects_windows_temp_even_when_temp_is_redirected(m
     assert not local.exists()
 
 
-def test_windows_exe_validation_materializes_under_durable_parent_and_cleans_up(monkeypatch, tmp_path):
+@pytest.mark.parametrize("cleanup_verified", [False, True])
+def test_windows_exe_validation_materializes_under_durable_parent_and_cleans_up(monkeypatch, tmp_path, capsys, cleanup_verified):
     from scripts import validate_windows_desktop_release_artifacts as validator
 
     durable = tmp_path / "durable"
@@ -543,11 +544,16 @@ def test_windows_exe_validation_materializes_under_durable_parent_and_cleans_up(
     installer.touch()
     destinations, cleaned = [], []
 
-    def materialize(artifact, destination):
+    def materialize(artifact, destination, *, verify_cleanup):
         assert artifact == installer
         assert destination.parent.parent == durable
         destinations.append(destination)
-        return lambda: cleaned.append(destination)
+        (destination / "uninstall.exe").touch()
+        def cleanup():
+            cleaned.append(destination)
+            if cleanup_verified:
+                verify_cleanup()
+        return cleanup
 
     def validate_runtime(runtime, manifest):
         assert runtime == destinations[0] / "python-runtime"
@@ -562,7 +568,9 @@ def test_windows_exe_validation_materializes_under_durable_parent_and_cleans_up(
     with pytest.raises(validator.ValidationError, match="fixture runtime failure"):
         validator.validate_artifact(installer, "0.1.25", "NSIS", {})
     assert cleaned == destinations
-    assert len(destinations) == 1 and not destinations[0].exists()
+    assert len(destinations) == 1
+    assert (destinations[0] / "uninstall.exe").is_file() is not cleanup_verified
+    assert ("retained recovery directory" in capsys.readouterr().err) is not cleanup_verified
 
 
 @pytest.mark.parametrize("previous", [None, ("other durable install", 1)])
@@ -609,7 +617,7 @@ def test_absent_registry_hint_needs_no_restore(monkeypatch, tmp_path):
     ))
     monkeypatch.setattr(validator.sys, "platform", "win32")
     assert validator.snapshot_nsis_location() is None
-    assert validator.restore_nsis_location(tmp_path, None) is None
+    assert validator.restore_nsis_location(tmp_path, None) is True
 
 
 @pytest.mark.parametrize("cleanup_succeeds", [False, True])

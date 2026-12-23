@@ -850,8 +850,8 @@ def test_workflow_has_ordered_execution_prerequisites_before_smoke_test():
     assert "msedgedriver" in job
 
 
-@pytest.mark.parametrize("restore_fails", [False, True])
-def test_gpu_gate_cleans_after_post_install_validation_failure(monkeypatch, tmp_path, restore_fails):
+@pytest.mark.parametrize("cleanup_result", ["verified", "refused", "restore-failure"])
+def test_gpu_gate_cleans_after_post_install_validation_failure(monkeypatch, tmp_path, capsys, cleanup_result):
     from scripts import validate_windows_desktop_release_artifacts as validator
 
     events = []
@@ -869,12 +869,15 @@ def test_gpu_gate_cleans_after_post_install_validation_failure(monkeypatch, tmp_
     def run(command, **kwargs):
         assert isinstance(command, str) and command.endswith(f" _?={events[0][1]}")
         events.append(("uninstall", events[0][1]))
+        if cleanup_result == "refused":
+            raise subprocess.CalledProcessError(1638, command)
 
     def restore(root, saved):
         assert saved is previous and root == events[0][1]
         events.append(("restore", root))
-        if restore_fails:
+        if cleanup_result == "restore-failure":
             raise OSError("registry restore failed")
+        return True
 
     monkeypatch.setattr(smoke, "materialize_nsis", materialize)
     monkeypatch.setattr(smoke.subprocess, "run", run)
@@ -882,4 +885,7 @@ def test_gpu_gate_cleans_after_post_install_validation_failure(monkeypatch, tmp_
     with pytest.raises(RuntimeError) as exc:
         smoke.run_installed_hardware_gate(tmp_path / "setup.exe", tmp_path / "model.gguf", "8k-fast")
     assert exc.value is primary
-    assert [event for event, _ in events] == ["install", "uninstall", "restore"]
+    assert [event for event, _ in events] == (["install", "uninstall"] if cleanup_result == "refused" else ["install", "uninstall", "restore"])
+    retained = (events[0][1] / "uninstall.exe").is_file()
+    assert retained is (cleanup_result != "verified")
+    assert ("retained recovery directory" in capsys.readouterr().err) is retained

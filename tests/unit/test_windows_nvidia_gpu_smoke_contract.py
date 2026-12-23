@@ -337,12 +337,16 @@ def test_gate_materializes_once_and_runs_installed_ui_harness(monkeypatch, tmp_p
     model.write_bytes(b"model")
     calls: list[list[str]] = []
     monkeypatch.setattr(smoke, "validate_canonical_model", lambda path: path.resolve())
-    monkeypatch.setattr(smoke, "materialize_nsis", lambda _installer, root: root / "token-place.exe")
+    def materialize(_installer, root):
+        (root / "uninstall.exe").touch()
+        return root / "token-place.exe"
+
+    monkeypatch.setattr(smoke, "materialize_nsis", materialize)
     monkeypatch.setattr(smoke.subprocess, "run", lambda command, **_kwargs: calls.append([str(v) for v in command]))
 
     smoke.run_installed_hardware_gate(installer, model, "64k-full")
 
-    assert len(calls) == 1
+    assert len(calls) == 2
     command = calls[0]
     assert "test_desktop_operator_ui_e2e.py" in " ".join(command)
     assert "--packaged-windows-nvidia-hardware" in command
@@ -576,22 +580,27 @@ def test_run_installed_hardware_gate_preserves_primary_exception_when_cleanup_al
     assert raised.value.output == "hardware harness failed"
 
 
-def test_run_installed_hardware_gate_no_uninstaller_present_is_a_noop(monkeypatch, tmp_path):
-    installer = tmp_path / "setup.exe"
-    installer.write_bytes(b"nsis")
-    model = tmp_path / "Qwen3-8B-Q4_K_M.gguf"
-    model.write_bytes(b"model")
-    calls: list[str | list[str]] = []
+@pytest.mark.parametrize("uninstaller_exists", [False, True])
+def test_successful_gpu_workload_fails_if_cleanup_unverified(monkeypatch, tmp_path, uninstaller_exists):
+    from scripts import validate_windows_desktop_release_artifacts as validator
+    calls, roots = [], []
+    def materialize(_installer, root):
+        roots.append(root)
+        (root / "token-place.exe").touch()
+        if uninstaller_exists:
+            (root / "uninstall.exe").touch()
+        return root / "token-place.exe"
 
     monkeypatch.setattr(smoke, "validate_canonical_model", lambda path: path.resolve())
-    monkeypatch.setattr(smoke, "materialize_nsis", lambda _installer, root: root / "token-place.exe")
-    monkeypatch.setattr(
-        smoke.subprocess, "run", lambda command, **kwargs: calls.append(command)
-    )
-
-    smoke.run_installed_hardware_gate(installer, model, "8k-fast")
-
-    assert len(calls) == 1
+    monkeypatch.setattr(smoke, "materialize_nsis", materialize)
+    monkeypatch.setattr(validator, "durable_windows_install_parent", lambda: tmp_path)
+    monkeypatch.setattr(validator, "restore_nsis_location", lambda *_: False)
+    monkeypatch.setattr(smoke.subprocess, "run", lambda command, **kwargs: calls.append(command))
+    with pytest.raises(validator.ValidationError, match="installer cleanup unverified"):
+        smoke.run_installed_hardware_gate(tmp_path / "setup.exe", tmp_path / "model.gguf", "8k-fast")
+    assert len(calls) == (2 if uninstaller_exists else 1)
+    assert (roots[0] / "token-place.exe").is_file()
+    assert (roots[0] / "uninstall.exe").is_file() is uninstaller_exists
 
 
 def test_main_success_prints_passed_json(monkeypatch, tmp_path, capsys):

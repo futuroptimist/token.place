@@ -326,7 +326,7 @@ def restore_nsis_location(destination: Path, previous) -> bool:
 
 
 @contextmanager
-def nsis_recovery_directory(prefix: str, parent: Path):
+def nsis_recovery_directory(prefix: str, parent: Path | None = None):
     """Keep each native install recoverable until its cleanup is verified."""
     root = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
     removable = False
@@ -338,6 +338,8 @@ def nsis_recovery_directory(prefix: str, parent: Path):
     primary_error = False
     try:
         yield root, verify_cleanup
+        if not removable:
+            raise ValidationError(f"installer cleanup unverified; retained recovery directory: {root}")
     except BaseException:
         primary_error = True
         raise

@@ -11,7 +11,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import tempfile
+import sys
 import time
 import uuid
 
@@ -326,8 +326,12 @@ def temporary_target_cases(packages, previous, output):
     values = h.seeded_config_values()
     values["model_path"] = str(model)
     config = h.seed_config(values)
-    with tempfile.TemporaryDirectory(prefix="token-place-temp-target-") as temporary:
-        root = Path(temporary)
+    repo_root = str(Path(__file__).resolve().parents[2])
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+    from scripts.validate_windows_desktop_release_artifacts import nsis_recovery_directory
+
+    with nsis_recovery_directory("token-place-temp-target-") as (root, verify_cleanup):
 
         def snapshot():
             return (tree(root), h._authority_signature(h.capture_authority_snapshot()),
@@ -366,10 +370,18 @@ def temporary_target_cases(packages, previous, output):
             h.uninstall_best_effort(output / "temp-fallback-uninstall.log")
             h.verify_no_authority_remains()
         finally:
-            h.uninstall_best_effort(output / "temp-final-cleanup.log")
-            h.verify_no_authority_remains()
-            write_hint(saved_hint)
-            config.unlink(missing_ok=True)
+            primary = sys.exc_info()[1]
+            try:
+                h.uninstall_best_effort(output / "temp-final-cleanup.log")
+                h.verify_no_authority_remains()
+                write_hint(saved_hint)
+                assert read_hint() == saved_hint
+                verify_cleanup()
+                config.unlink(missing_ok=True)
+            except Exception as cleanup_exc:
+                if primary is None:
+                    raise
+                print(f"warning: temporary-target fixture cleanup also failed: {cleanup_exc}", file=sys.stderr)
 
 
 def main() -> None:

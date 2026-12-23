@@ -653,3 +653,27 @@ def test_failed_nsis_materialization_cleans_partial_install(monkeypatch, tmp_pat
         validator._run_extract(tmp_path / "setup.exe", tmp_path)
     assert exc.value is primary
     assert events == (["install", "uninstall", "restore"] if cleanup_succeeds else ["install", "uninstall"])
+
+
+@pytest.mark.parametrize("cleanup_verified", [False, True])
+def test_successful_artifact_validation_requires_cleanup_confirmation(monkeypatch, tmp_path, cleanup_verified):
+    from scripts import validate_windows_desktop_release_artifacts as validator
+
+    installer = tmp_path / "token.place-0.1.25-setup.exe"
+    installer.touch()
+    monkeypatch.setattr(validator.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(validator, "durable_windows_install_parent", lambda: tmp_path)
+    monkeypatch.setattr(validator, "_find_runtime", lambda dest: dest)
+    monkeypatch.setattr(validator, "_validate_runtime_tree", lambda *_: None)
+    monkeypatch.setattr(validator, "_validate_version_metadata", lambda *_: None)
+    monkeypatch.setattr(validator, "snapshot_nsis_location", lambda: None)
+    monkeypatch.setattr(validator, "_run_native_materializer", lambda _, __, dest: (dest / "uninstall.exe").touch())
+    monkeypatch.setattr(validator, "_cleanup_nsis_install", lambda _: True)
+    monkeypatch.setattr(validator, "restore_nsis_location", lambda *_: cleanup_verified)
+    if cleanup_verified:
+        validator.validate_artifact(installer, "0.1.25", "NSIS", {})
+        assert list(tmp_path.iterdir()) == [installer]
+    else:
+        with pytest.raises(validator.ValidationError, match="installer cleanup unverified"):
+            validator.validate_artifact(installer, "0.1.25", "NSIS", {})
+        assert len(list(tmp_path.glob("token-place-NSIS-*/extract/uninstall.exe"))) == 1

@@ -677,3 +677,105 @@ def test_successful_artifact_validation_requires_cleanup_confirmation(monkeypatc
         with pytest.raises(validator.ValidationError, match="installer cleanup unverified"):
             validator.validate_artifact(installer, "0.1.25", "NSIS", {})
         assert len(list(tmp_path.glob("token-place-NSIS-*/extract/uninstall.exe"))) == 1
+
+
+@pytest.mark.parametrize("kind_is_supported", [False, True])
+def test_recovery_does_not_erase_an_unverified_registry_hint(monkeypatch, tmp_path, kind_is_supported):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from scripts import validate_windows_desktop_release_artifacts as validator
+
+    def key(_hive, name, *args):
+        if "\\Uninstall\\" in name:
+            raise FileNotFoundError
+        return nullcontext(object())
+
+    def no_write(*args):
+        pytest.fail("recovery must not write an unverified registry value")
+
+    value = (17, 1) if kind_is_supported else (str(tmp_path), 2)
+    monkeypatch.setitem(sys.modules, "winreg", SimpleNamespace(
+        HKEY_CURRENT_USER="HKCU", KEY_QUERY_VALUE=1, KEY_SET_VALUE=2, REG_SZ=1,
+        OpenKey=key, QueryValueEx=lambda *_: value, DeleteValue=no_write, SetValueEx=no_write,
+    ))
+    monkeypatch.setattr(validator.sys, "platform", "win32")
+    assert validator.restore_nsis_location(tmp_path, None) is False
+
+
+@pytest.mark.parametrize("has_primary", [False, True])
+def test_owned_recovery_directory_delete_failure_preserves_primary(monkeypatch, tmp_path, capsys, has_primary):
+    from scripts import validate_windows_desktop_release_artifacts as validator
+
+    primary = RuntimeError("primary validation failure")
+    removal = OSError("cannot delete verified test directory")
+    roots = []
+
+    def reject_removal(path):
+        assert path == roots[0]
+        raise removal
+
+    monkeypatch.setattr(validator.shutil, "rmtree", reject_removal)
+    with pytest.raises(RuntimeError if has_primary else OSError) as exc:
+        with validator.nsis_recovery_directory("disposable-", tmp_path) as (root, verify):
+            roots.append(root)
+            verify()
+            if has_primary:
+                raise primary
+    assert exc.value is (primary if has_primary else removal)
+    assert roots[0].is_dir()
+    assert ("removal also failed" in capsys.readouterr().err) is has_primary
+
+
+def test_artifact_cleanup_failure_does_not_hide_validation_error(monkeypatch, tmp_path, capsys):
+    from scripts import validate_windows_desktop_release_artifacts as validator
+
+    installer = tmp_path / "token.place-0.1.25-setup.exe"
+    installer.touch()
+    primary = validator.ValidationError("runtime inspection failed")
+    monkeypatch.setattr(validator.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(validator, "durable_windows_install_parent", lambda: tmp_path)
+    monkeypatch.setattr(validator, "snapshot_nsis_location", lambda: None)
+    monkeypatch.setattr(validator, "_run_native_materializer", lambda _, __, dest: (dest / "uninstall.exe").touch())
+
+    def reject_runtime(_):
+        raise primary
+
+    def refused_uninstall(_):
+        raise OSError("uninstall refused")
+
+    monkeypatch.setattr(validator, "_find_runtime", reject_runtime)
+    monkeypatch.setattr(validator, "_cleanup_nsis_install", refused_uninstall)
+    with pytest.raises(validator.ValidationError) as exc:
+        validator.validate_artifact(installer, "0.1.25", "NSIS", {})
+    assert exc.value is primary
+    assert "validation cleanup also failed" in capsys.readouterr().err
+    assert len(list(tmp_path.glob("token-place-NSIS-*/extract/uninstall.exe"))) == 1
+
+
+def test_gpu_restore_exception_fails_successful_workload_and_retains_installer(monkeypatch, tmp_path):
+    from scripts import validate_windows_desktop_release_artifacts as validator
+
+    module_path = ROOT / "desktop-tauri/scripts/windows_nvidia_gpu_smoke_test.py"
+    spec = importlib.util.spec_from_file_location("gpu_cleanup_success_guard", module_path)
+    smoke = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(smoke)
+    restoration = OSError("remembered hint write failed")
+    monkeypatch.setattr(validator, "durable_windows_install_parent", lambda: tmp_path)
+    monkeypatch.setattr(smoke, "validate_canonical_model", lambda p: p)
+    calls = []
+
+    def materialize(_, root):
+        (root / "uninstall.exe").touch()
+        return root / "token-place.exe"
+
+    def reject_restore(*_):
+        raise restoration
+
+    monkeypatch.setattr(smoke, "materialize_nsis", materialize)
+    monkeypatch.setattr(smoke.subprocess, "run", lambda command, **_: calls.append(command))
+    monkeypatch.setattr(validator, "restore_nsis_location", reject_restore)
+    with pytest.raises(OSError) as exc:
+        smoke.run_installed_hardware_gate(tmp_path / "setup.exe", tmp_path / "model.gguf", "8k-fast")
+    assert exc.value is restoration
+    assert len(calls) == 2
+    assert len(list(tmp_path.glob("token-place-rtx-installed-*/uninstall.exe"))) == 1

@@ -610,3 +610,38 @@ def test_absent_registry_hint_needs_no_restore(monkeypatch, tmp_path):
     monkeypatch.setattr(validator.sys, "platform", "win32")
     assert validator.snapshot_nsis_location() is None
     assert validator.restore_nsis_location(tmp_path, None) is None
+
+
+@pytest.mark.parametrize("cleanup_succeeds", [False, True])
+def test_failed_nsis_materialization_cleans_partial_install(monkeypatch, tmp_path, cleanup_succeeds):
+    from scripts import validate_windows_desktop_release_artifacts as validator
+
+    events = []
+    primary = validator.ValidationError("partial install")
+    previous = object()
+
+    def materialize(*args):
+        events.append("install")
+        raise primary
+
+    def cleanup(root):
+        assert root == tmp_path.resolve()
+        events.append("uninstall")
+        if not cleanup_succeeds:
+            raise OSError("uninstall failed")
+        return True
+
+    monkeypatch.setattr(validator.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(validator, "snapshot_nsis_location", lambda: previous)
+    monkeypatch.setattr(validator, "_run_native_materializer", materialize)
+    monkeypatch.setattr(validator, "_cleanup_nsis_install", cleanup)
+
+    def restore(root, saved):
+        assert root == tmp_path.resolve() and saved is previous
+        events.append("restore")
+
+    monkeypatch.setattr(validator, "restore_nsis_location", restore)
+    with pytest.raises(validator.ValidationError) as exc:
+        validator._run_extract(tmp_path / "setup.exe", tmp_path)
+    assert exc.value is primary
+    assert events == (["install", "uninstall", "restore"] if cleanup_succeeds else ["install", "uninstall"])

@@ -342,11 +342,19 @@ def _run_extract(artifact: Path, dest: Path):
         return lambda: None
     if suffix == '.exe':
         previous = snapshot_nsis_location()
-        _run_native_materializer(nsis_install_command(artifact_abs, dest_abs), artifact, dest)
 
         def cleanup():
             if _cleanup_nsis_install(dest_abs):
                 restore_nsis_location(dest_abs, previous)
+
+        try:
+            _run_native_materializer(nsis_install_command(artifact_abs, dest_abs), artifact, dest)
+        except BaseException:
+            try:
+                cleanup()
+            except Exception as cleanup_exc:
+                print(f"warning: NSIS materialization cleanup also failed: {cleanup_exc}", file=sys.stderr)
+            raise
 
         return cleanup
     raise ValidationError(f'unsupported Windows installer artifact type for {artifact.name}')

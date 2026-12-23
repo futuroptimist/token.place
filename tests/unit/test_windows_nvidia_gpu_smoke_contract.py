@@ -848,3 +848,38 @@ def test_workflow_has_ordered_execution_prerequisites_before_smoke_test():
     assert "dtolnay/rust-toolchain@stable" in job
     assert "cargo install tauri-driver" in job
     assert "msedgedriver" in job
+
+
+@pytest.mark.parametrize("restore_fails", [False, True])
+def test_gpu_gate_cleans_after_post_install_validation_failure(monkeypatch, tmp_path, restore_fails):
+    from scripts import validate_windows_desktop_release_artifacts as validator
+
+    events = []
+    previous = object()
+    primary = RuntimeError("ambiguous installed app binaries")
+    monkeypatch.setattr(smoke, "validate_canonical_model", lambda p: p)
+    monkeypatch.setattr(validator, "durable_windows_install_parent", lambda: tmp_path)
+    monkeypatch.setattr(validator, "snapshot_nsis_location", lambda: previous)
+
+    def materialize(installer, root):
+        (root / "uninstall.exe").touch()
+        events.append(("install", root))
+        raise primary
+
+    def run(command, **kwargs):
+        assert isinstance(command, str) and command.endswith(f" _?={events[0][1]}")
+        events.append(("uninstall", events[0][1]))
+
+    def restore(root, saved):
+        assert saved is previous and root == events[0][1]
+        events.append(("restore", root))
+        if restore_fails:
+            raise OSError("registry restore failed")
+
+    monkeypatch.setattr(smoke, "materialize_nsis", materialize)
+    monkeypatch.setattr(smoke.subprocess, "run", run)
+    monkeypatch.setattr(validator, "restore_nsis_location", restore)
+    with pytest.raises(RuntimeError) as exc:
+        smoke.run_installed_hardware_gate(tmp_path / "setup.exe", tmp_path / "model.gguf", "8k-fast")
+    assert exc.value is primary
+    assert [event for event, _ in events] == ["install", "uninstall", "restore"]

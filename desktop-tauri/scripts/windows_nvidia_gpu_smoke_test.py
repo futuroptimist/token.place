@@ -120,28 +120,32 @@ def run_installed_hardware_gate(
     ) as temp:
         install_root = Path(temp)
         previous = snapshot_nsis_location()
-        app_binary = materialize_nsis(installer, install_root)
-        command = [
-            sys.executable,
-            str(_repo_root() / "desktop-tauri/scripts/test_desktop_operator_ui_e2e.py"),
-            "--packaged-windows-nvidia-hardware",
-            "--app-binary",
-            str(app_binary),
-            "--model",
-            str(model),
-            "--context-tier",
-            context_tier,
-        ]
         primary_exc: BaseException | None = None
         try:
+            app_binary = materialize_nsis(installer, install_root)
+            command = [
+                sys.executable,
+                str(_repo_root() / "desktop-tauri/scripts/test_desktop_operator_ui_e2e.py"),
+                "--packaged-windows-nvidia-hardware",
+                "--app-binary",
+                str(app_binary),
+                "--model",
+                str(model),
+                "--context-tier",
+                context_tier,
+            ]
             subprocess.run(command, cwd=_repo_root(), check=True)
         except BaseException as exc:
             primary_exc = exc
+            raise
         finally:
-            if _uninstall_installed_package(install_root, primary_exc):
-                restore_nsis_location(install_root, previous)
-        if primary_exc is not None:
-            raise primary_exc
+            try:
+                if _uninstall_installed_package(install_root, primary_exc):
+                    restore_nsis_location(install_root, previous)
+            except Exception as cleanup_exc:
+                if primary_exc is None:
+                    raise
+                print(f"warning: NSIS restoration also failed: {cleanup_exc}", file=sys.stderr)
 
 
 def main() -> int:

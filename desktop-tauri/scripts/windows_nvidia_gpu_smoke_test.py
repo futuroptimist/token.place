@@ -9,7 +9,6 @@ import json
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -53,8 +52,10 @@ def materialize_nsis(installer: Path, install_root: Path) -> Path:
         raise RuntimeError("the packaged RTX gate requires Windows")
     if installer.suffix.lower() != ".exe" or not installer.is_file():
         raise RuntimeError("--installer must be the built NSIS setup executable")
+    from scripts.validate_windows_desktop_release_artifacts import nsis_install_command
+
     subprocess.run(
-        [str(installer.resolve()), "/S", f"/D={install_root.resolve()}"],
+        nsis_install_command(installer, install_root),
         check=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -88,48 +89,62 @@ def _find_uninstaller(install_root: Path) -> Path | None:
     return candidates[0] if candidates else None
 
 
-def _uninstall_installed_package(install_root: Path, primary_exc: BaseException | None) -> None:
+def _uninstall_installed_package(install_root: Path, primary_exc: BaseException | None) -> bool:
     uninstaller = _find_uninstaller(install_root)
     if uninstaller is None:
-        return
+        return False
     try:
-        subprocess.run([str(uninstaller), "/S"], check=True)
+        command = subprocess.list2cmdline([str(uninstaller.resolve()), "/S"]) + f" _?={install_root.resolve()}"
+        subprocess.run(command, check=True)
+        return True
     except Exception as cleanup_exc:
         if primary_exc is not None:
             # The harness failure is the reportable result; note cleanup
             # also failed without masking it.
             print(f"warning: uninstall cleanup also failed: {cleanup_exc}", file=sys.stderr)
-            return
+            return False
         raise
 
 
 def run_installed_hardware_gate(
     installer: Path, model: Path, context_tier: str
 ) -> None:
+    from scripts.validate_windows_desktop_release_artifacts import (
+        durable_windows_install_parent, nsis_recovery_directory, restore_nsis_location, snapshot_nsis_location,
+    )
+
     model = validate_canonical_model(model)
-    with tempfile.TemporaryDirectory(prefix="token-place-rtx-installed-") as temp:
-        install_root = Path(temp)
-        app_binary = materialize_nsis(installer, install_root)
-        command = [
-            sys.executable,
-            str(_repo_root() / "desktop-tauri/scripts/test_desktop_operator_ui_e2e.py"),
-            "--packaged-windows-nvidia-hardware",
-            "--app-binary",
-            str(app_binary),
-            "--model",
-            str(model),
-            "--context-tier",
-            context_tier,
-        ]
+    with nsis_recovery_directory(
+        "token-place-rtx-installed-", durable_windows_install_parent()
+    ) as (install_root, verify_cleanup):
+        previous = snapshot_nsis_location()
         primary_exc: BaseException | None = None
         try:
+            app_binary = materialize_nsis(installer, install_root)
+            command = [
+                sys.executable,
+                str(_repo_root() / "desktop-tauri/scripts/test_desktop_operator_ui_e2e.py"),
+                "--packaged-windows-nvidia-hardware",
+                "--app-binary",
+                str(app_binary),
+                "--model",
+                str(model),
+                "--context-tier",
+                context_tier,
+            ]
             subprocess.run(command, cwd=_repo_root(), check=True)
         except BaseException as exc:
             primary_exc = exc
+            raise
         finally:
-            _uninstall_installed_package(install_root, primary_exc)
-        if primary_exc is not None:
-            raise primary_exc
+            try:
+                if (_uninstall_installed_package(install_root, primary_exc)
+                        and restore_nsis_location(install_root, previous)):
+                    verify_cleanup()
+            except Exception as cleanup_exc:
+                if primary_exc is None:
+                    raise
+                print(f"warning: NSIS restoration also failed: {cleanup_exc}", file=sys.stderr)
 
 
 def main() -> int:

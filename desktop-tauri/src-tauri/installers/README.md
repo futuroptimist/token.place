@@ -14,6 +14,20 @@ nesting, directory aliases, executable
 hard-link aliases, duplicate registrations and embedded reparse points fail
 closed. An inaccessible or stale matching registration is not treated as absent.
 
+Both installers reject install and repair targets under Windows temporary
+storage before mutation, including aliases resolved through existing ancestors.
+The bundled runtime already rejects such locations. A fresh NSIS launch may
+ignore a remembered temporary location only when no owner is registered and it
+can recheck the durable default; an explicit target is never silently changed.
+A registered temporary installation must be removed separately using its
+verified uninstall route. Close the app, confirm the Windows uninstall entry
+matches the temporary installation, then uninstall via that registered entry.
+If the entry or target is missing or inconsistent, stop and seek support; do
+not delete registry entries or directories. After supported removal, install
+into an empty persistent folder and verify the launched app version and path.
+Do not reuse a nonempty directory from an unrelated installation. Settings and
+models remain outside the candidate's normal uninstall operation.
+
 Discovery is deliberately limited to HKCU and HKLM. HKLM uses both registry
 views; HKCU's shared Software tree is read once rather than counted twice.
 Consequently a machine MSI install cannot establish absence of another user's

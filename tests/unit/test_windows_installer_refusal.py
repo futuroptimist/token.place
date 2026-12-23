@@ -472,3 +472,333 @@ def test_full_uninstall_checks_ownership_before_mutation_in_both_formats():
     assert 'database_property(session, database.value, L"ProductCode")' in remove
     assert "tp::verify_uninstall_target(true" in remove and "tp::uninstall_message" in remove
     assert 'L"--uninstall"' in source and "tp::verify_uninstall_target(false" in source
+
+
+def test_temporary_install_targets_are_refused_but_removal_is_still_allowed():
+    nsis = (TEMPLATES / "windows.nsi").read_text(encoding="utf-8")
+    source = (TEMPLATES / "ownership.cpp").read_text(encoding="utf-8")
+    verify = source.split("UINT __stdcall TokenPlaceVerify", 1)[1].split("UINT __stdcall TokenPlaceProcesses", 1)[0]
+    assert verify.index("verify_uninstall_target") < verify.index("in_temporary_storage") < verify.index("tp::authorize(")
+    helper = source.split("int wmain", 1)[1]
+    assert helper.index("verify_uninstall_target") < helper.index("in_temporary_storage") < helper.index("write_result")
+    assert helper.index("in_temporary_storage") < helper.index("tp::authorize(")
+    assert "if (tp::inventory(argv[2], argv[3], argv[4]).empty()) return 21;" in helper
+    assert "return 20;" in helper
+    init = nsis.split("Function .onInit", 1)[1].split("FunctionEnd", 1)[0]
+    assert init.index('StrCpy $TokenPlaceDefaultTarget $INSTDIR') < init.index('Call RestorePreviousInstallLocation')
+    assert init.index('Call TokenPlacePreviewOwnership') < init.index('StrCpy $TokenPlaceDefaultTarget ""')
+    guard = nsis.split("Function TokenPlaceVerifyOwnership", 1)[1].split("FunctionEnd", 1)[0]
+    assert "TOKEN_PLACE_TEMP_INSTALL_DIR:" in guard
+    assert guard.index("StrCpy $INSTDIR $TokenPlaceDefaultTarget") < guard.index("Call TokenPlaceVerifyOwnership")
+
+
+def test_native_windows_validation_uses_a_durable_disposable_parent(monkeypatch, tmp_path):
+    from scripts import validate_windows_desktop_release_artifacts as validator
+
+    temp = tmp_path / "Temp"
+    local = tmp_path / "Local"
+    monkeypatch.setattr(validator.tempfile, "gettempdir", lambda: str(temp))
+    monkeypatch.delenv("SystemRoot", raising=False)
+    monkeypatch.setenv("TEMP", str(temp))
+    monkeypatch.setenv("TMP", str(temp))
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    assert validator.durable_windows_install_parent() == local / "Programs" / "token-place-installer-tests"
+    monkeypatch.setenv("LOCALAPPDATA", str(temp / "nested"))
+    with pytest.raises(validator.ValidationError, match="under temporary storage"):
+        validator.durable_windows_install_parent()
+
+
+@pytest.mark.parametrize("local", ["", "relative-local-appdata"])
+def test_durable_destination_requires_absolute_localappdata(monkeypatch, local):
+    from scripts import validate_windows_desktop_release_artifacts as validator
+
+    monkeypatch.setenv("LOCALAPPDATA", local)
+    with pytest.raises(validator.ValidationError, match="LOCALAPPDATA must name an absolute"):
+        validator.durable_windows_install_parent()
+
+
+def test_durable_destination_rejects_windows_temp_even_when_temp_is_redirected(monkeypatch, tmp_path):
+    from scripts import validate_windows_desktop_release_artifacts as validator
+
+    windows = tmp_path / "Windows"
+    local = windows / "Temp" / "redirected-local"
+    redirected = tmp_path / "RedirectedTemp"
+    monkeypatch.setenv("SystemRoot", str(windows))
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    monkeypatch.setenv("TEMP", str(redirected))
+    monkeypatch.setenv("TMP", str(redirected))
+    monkeypatch.setattr(validator.tempfile, "gettempdir", lambda: str(redirected))
+
+    with pytest.raises(validator.ValidationError, match="under temporary storage"):
+        validator.durable_windows_install_parent()
+    assert not local.exists()
+
+
+@pytest.mark.parametrize("cleanup_verified", [False, True])
+def test_windows_exe_validation_materializes_under_durable_parent_and_cleans_up(monkeypatch, tmp_path, capsys, cleanup_verified):
+    from scripts import validate_windows_desktop_release_artifacts as validator
+
+    durable = tmp_path / "durable"
+    durable.mkdir()
+    installer = tmp_path / "token-place-0.1.25-x64-setup.exe"
+    installer.touch()
+    destinations, cleaned = [], []
+
+    def materialize(artifact, destination, *, verify_cleanup):
+        assert artifact == installer
+        assert destination.parent.parent == durable
+        destinations.append(destination)
+        (destination / "uninstall.exe").touch()
+        def cleanup():
+            cleaned.append(destination)
+            if cleanup_verified:
+                verify_cleanup()
+        return cleanup
+
+    def validate_runtime(runtime, manifest):
+        assert runtime == destinations[0] / "python-runtime"
+        raise validator.ValidationError("fixture runtime failure")
+
+    monkeypatch.setattr(validator.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(validator, "durable_windows_install_parent", lambda: durable)
+    monkeypatch.setattr(validator, "_run_extract", materialize)
+    monkeypatch.setattr(validator, "_find_runtime", lambda destination: destination / "python-runtime")
+    monkeypatch.setattr(validator, "_validate_runtime_tree", validate_runtime)
+
+    with pytest.raises(validator.ValidationError, match="fixture runtime failure"):
+        validator.validate_artifact(installer, "0.1.25", "NSIS", {})
+    assert cleaned == destinations
+    assert len(destinations) == 1
+    assert (destinations[0] / "uninstall.exe").is_file() is not cleanup_verified
+    assert ("retained recovery directory" in capsys.readouterr().err) is not cleanup_verified
+
+
+@pytest.mark.parametrize("previous", [None, ("other durable install", 1)])
+@pytest.mark.parametrize("owner_remains,other_hint", [(False, False), (True, False), (False, True)])
+def test_restore_nsis_hint_only_after_verified_cleanup(monkeypatch, tmp_path, previous, owner_remains, other_hint):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from scripts import validate_windows_desktop_release_artifacts as validator
+
+    destination = tmp_path / "install with spaces"
+    live = ("newer unowned hint", 1) if other_hint else (str(destination.resolve()), 1)
+    writes = []
+
+    def open_key(root, key, *args):
+        assert root == "HKCU"
+        if "Uninstall" in key and not owner_remains:
+            raise FileNotFoundError
+        return nullcontext(key)
+
+    winreg = SimpleNamespace(
+        HKEY_CURRENT_USER="HKCU", KEY_QUERY_VALUE=1, KEY_SET_VALUE=2, REG_SZ=1,
+        OpenKey=open_key, QueryValueEx=lambda *_: live,
+        DeleteValue=lambda *args: writes.append(("deleted", args[-1])),
+        SetValueEx=lambda *args: writes.append(("restored", args[-1])),
+    )
+    monkeypatch.setitem(sys.modules, "winreg", winreg)
+    monkeypatch.setattr(validator.sys, "platform", "win32")
+
+    assert validator.snapshot_nsis_location() == live
+    validator.restore_nsis_location(destination, previous)
+    expected = [("restored", previous[0])] if previous else [("deleted", "")]
+    assert writes == ([] if owner_remains or other_hint else expected)
+
+
+def test_absent_registry_hint_needs_no_restore(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from scripts import validate_windows_desktop_release_artifacts as validator
+
+    def absent(*args):
+        raise FileNotFoundError
+
+    monkeypatch.setitem(sys.modules, "winreg", SimpleNamespace(
+        HKEY_CURRENT_USER="HKCU", KEY_QUERY_VALUE=1, KEY_SET_VALUE=2, OpenKey=absent,
+    ))
+    monkeypatch.setattr(validator.sys, "platform", "win32")
+    assert validator.snapshot_nsis_location() is None
+    assert validator.restore_nsis_location(tmp_path, None) is True
+
+
+@pytest.mark.parametrize("cleanup_succeeds", [False, True])
+def test_failed_nsis_materialization_cleans_partial_install(monkeypatch, tmp_path, cleanup_succeeds):
+    from scripts import validate_windows_desktop_release_artifacts as validator
+
+    events = []
+    primary = validator.ValidationError("partial install")
+    previous = object()
+
+    def materialize(*args):
+        events.append("install")
+        raise primary
+
+    def cleanup(root):
+        assert root == tmp_path.resolve()
+        events.append("uninstall")
+        if not cleanup_succeeds:
+            raise OSError("uninstall failed")
+        return True
+
+    monkeypatch.setattr(validator.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(validator, "snapshot_nsis_location", lambda: previous)
+    monkeypatch.setattr(validator, "_run_native_materializer", materialize)
+    monkeypatch.setattr(validator, "_cleanup_nsis_install", cleanup)
+
+    def restore(root, saved):
+        assert root == tmp_path.resolve() and saved is previous
+        events.append("restore")
+
+    monkeypatch.setattr(validator, "restore_nsis_location", restore)
+    with pytest.raises(validator.ValidationError) as exc:
+        validator._run_extract(tmp_path / "setup.exe", tmp_path)
+    assert exc.value is primary
+    assert events == (["install", "uninstall", "restore"] if cleanup_succeeds else ["install", "uninstall"])
+
+
+@pytest.mark.parametrize("cleanup_verified", [False, True])
+def test_successful_artifact_validation_requires_cleanup_confirmation(monkeypatch, tmp_path, cleanup_verified):
+    from scripts import validate_windows_desktop_release_artifacts as validator
+
+    installer = tmp_path / "token.place-0.1.25-setup.exe"
+    installer.touch()
+    monkeypatch.setattr(validator.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(validator, "durable_windows_install_parent", lambda: tmp_path)
+    monkeypatch.setattr(validator, "_find_runtime", lambda dest: dest)
+    monkeypatch.setattr(validator, "_validate_runtime_tree", lambda *_: None)
+    monkeypatch.setattr(validator, "_validate_version_metadata", lambda *_: None)
+    monkeypatch.setattr(validator, "snapshot_nsis_location", lambda: None)
+    monkeypatch.setattr(validator, "_run_native_materializer", lambda _, __, dest: (dest / "uninstall.exe").touch())
+    monkeypatch.setattr(validator, "_cleanup_nsis_install", lambda _: True)
+    monkeypatch.setattr(validator, "restore_nsis_location", lambda *_: cleanup_verified)
+    if cleanup_verified:
+        validator.validate_artifact(installer, "0.1.25", "NSIS", {})
+        assert list(tmp_path.iterdir()) == [installer]
+    else:
+        with pytest.raises(validator.ValidationError, match="installer cleanup unverified"):
+            validator.validate_artifact(installer, "0.1.25", "NSIS", {})
+        assert len(list(tmp_path.glob("token-place-NSIS-*/extract/uninstall.exe"))) == 1
+
+
+@pytest.mark.parametrize("kind_is_supported", [False, True])
+def test_recovery_does_not_erase_an_unverified_registry_hint(monkeypatch, tmp_path, kind_is_supported):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from scripts import validate_windows_desktop_release_artifacts as validator
+
+    def key(_hive, name, *args):
+        if "\\Uninstall\\" in name:
+            raise FileNotFoundError
+        return nullcontext(object())
+
+    def no_write(*args):
+        pytest.fail("recovery must not write an unverified registry value")
+
+    value = (17, 1) if kind_is_supported else (str(tmp_path), 2)
+    monkeypatch.setitem(sys.modules, "winreg", SimpleNamespace(
+        HKEY_CURRENT_USER="HKCU", KEY_QUERY_VALUE=1, KEY_SET_VALUE=2, REG_SZ=1,
+        OpenKey=key, QueryValueEx=lambda *_: value, DeleteValue=no_write, SetValueEx=no_write,
+    ))
+    monkeypatch.setattr(validator.sys, "platform", "win32")
+    assert validator.restore_nsis_location(tmp_path, None) is False
+
+
+@pytest.mark.parametrize("has_primary", [False, True])
+def test_owned_recovery_directory_delete_failure_preserves_primary(monkeypatch, tmp_path, capsys, has_primary):
+    from scripts import validate_windows_desktop_release_artifacts as validator
+
+    primary = RuntimeError("primary validation failure")
+    removal = OSError("cannot delete verified test directory")
+    roots = []
+
+    def reject_removal(path):
+        assert path == roots[0]
+        raise removal
+
+    monkeypatch.setattr(validator.shutil, "rmtree", reject_removal)
+    with pytest.raises(RuntimeError if has_primary else OSError) as exc:
+        with validator.nsis_recovery_directory("disposable-", tmp_path) as (root, verify):
+            roots.append(root)
+            verify()
+            if has_primary:
+                raise primary
+    assert exc.value is (primary if has_primary else removal)
+    assert roots[0].is_dir()
+    assert ("removal also failed" in capsys.readouterr().err) is has_primary
+
+
+def test_artifact_cleanup_failure_does_not_hide_validation_error(monkeypatch, tmp_path, capsys):
+    from scripts import validate_windows_desktop_release_artifacts as validator
+
+    installer = tmp_path / "token.place-0.1.25-setup.exe"
+    installer.touch()
+    primary = validator.ValidationError("runtime inspection failed")
+    monkeypatch.setattr(validator.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(validator, "durable_windows_install_parent", lambda: tmp_path)
+    monkeypatch.setattr(validator, "snapshot_nsis_location", lambda: None)
+    monkeypatch.setattr(validator, "_run_native_materializer", lambda _, __, dest: (dest / "uninstall.exe").touch())
+
+    def reject_runtime(_):
+        raise primary
+
+    def refused_uninstall(_):
+        raise OSError("uninstall refused")
+
+    monkeypatch.setattr(validator, "_find_runtime", reject_runtime)
+    monkeypatch.setattr(validator, "_cleanup_nsis_install", refused_uninstall)
+    with pytest.raises(validator.ValidationError) as exc:
+        validator.validate_artifact(installer, "0.1.25", "NSIS", {})
+    assert exc.value is primary
+    assert "validation cleanup also failed" in capsys.readouterr().err
+    assert len(list(tmp_path.glob("token-place-NSIS-*/extract/uninstall.exe"))) == 1
+
+
+def test_gpu_restore_exception_fails_successful_workload_and_retains_installer(monkeypatch, tmp_path):
+    from scripts import validate_windows_desktop_release_artifacts as validator
+
+    module_path = ROOT / "desktop-tauri/scripts/windows_nvidia_gpu_smoke_test.py"
+    spec = importlib.util.spec_from_file_location("gpu_cleanup_success_guard", module_path)
+    smoke = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(smoke)
+    restoration = OSError("remembered hint write failed")
+    monkeypatch.setattr(validator, "durable_windows_install_parent", lambda: tmp_path)
+    monkeypatch.setattr(smoke, "validate_canonical_model", lambda p: p)
+    calls = []
+
+    def materialize(_, root):
+        (root / "uninstall.exe").touch()
+        return root / "token-place.exe"
+
+    def reject_restore(*_):
+        raise restoration
+
+    monkeypatch.setattr(smoke, "materialize_nsis", materialize)
+    monkeypatch.setattr(smoke.subprocess, "run", lambda command, **_: calls.append(command))
+    monkeypatch.setattr(validator, "restore_nsis_location", reject_restore)
+    with pytest.raises(OSError) as exc:
+        smoke.run_installed_hardware_gate(tmp_path / "setup.exe", tmp_path / "model.gguf", "8k-fast")
+    assert exc.value is restoration
+    assert len(calls) == 2
+    assert len(list(tmp_path.glob("token-place-rtx-installed-*/uninstall.exe"))) == 1
+
+
+def test_live_unc_fixture_is_hosted_loopback_only_and_failure_is_not_a_skip():
+    fixture = (ROOT / "desktop-tauri/scripts/test_windows_unc_temp.ps1").read_text()
+    workflow = (ROOT / ".github/workflows/desktop-operator-e2e.yml").read_text()
+    guard = fixture.index("$env:RUNNER_ENVIRONMENT -cne 'github-hosted'")
+    assert guard < fixture.index("New-SmbShare") < fixture.index("New-SmbMapping")
+    assert r"'\\127.0.0.1\' + $share" in fixture
+    assert "-FullAccess $account -Temporary" in fixture
+    assert "-RemotePath $unc -Persistent $false" in fixture
+    assert 'Assert-Probe \'unc-temp-refuses-mapped-missing\'' in fixture
+    assert 'Assert-Probe \'mapped-temp-refuses-unc-missing\'' in fixture
+    assert fixture.index("Remove-SmbMapping") < fixture.index("Remove-SmbShare") < fixture.index("Remove-Item -LiteralPath $root")
+    assert "if ($primary) { throw $primary }" in fixture
+    assert "if ($issues.Count) { throw" in fixture
+    statements = [line.strip() for line in fixture.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    assert statements[-3:] == [
+        "if ($primary) { throw $primary }",
+        "if ($issues.Count) { throw 'Disposable SMB fixture cleanup could not be verified.' }",
+        "exit 0",
+    ]
+    assert statements.count("exit 0") == 1
+    assert "continue-on-error" not in workflow.split("Test UNC TEMP ownership on a disposable loopback share", 1)[1].split("- name:", 1)[0]

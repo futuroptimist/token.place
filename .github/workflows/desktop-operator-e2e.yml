@@ -23,6 +23,7 @@ on:
       - 'desktop-tauri/scripts/run_desktop_parity_checks.py'
       - 'desktop-tauri/scripts/test_windows_installer_identity.py'
       - 'desktop-tauri/scripts/test_windows_installer_coexistence.py'
+      - 'desktop-tauri/scripts/test_windows_unc_temp.ps1'
       - 'desktop-tauri/scripts/windows_installer_ui.py'
       - 'desktop-tauri/src-tauri/build.rs'
       - 'desktop-tauri/src-tauri/Cargo.toml'
@@ -56,6 +57,7 @@ on:
       - 'desktop-tauri/scripts/run_desktop_parity_checks.py'
       - 'desktop-tauri/scripts/test_windows_installer_identity.py'
       - 'desktop-tauri/scripts/test_windows_installer_coexistence.py'
+      - 'desktop-tauri/scripts/test_windows_unc_temp.ps1'
       - 'desktop-tauri/scripts/windows_installer_ui.py'
       - 'desktop-tauri/src-tauri/build.rs'
       - 'desktop-tauri/src-tauri/Cargo.toml'
@@ -435,6 +437,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ctest --test-dir "${{ runner.temp }}/ownership-tests" -C Release --output-on-failure
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test UNC TEMP ownership on a disposable loopback share
+        if: matrix.scenario == 'coexistence'
+        shell: pwsh
+        run: |
+          & "./desktop-tauri/scripts/test_windows_unc_temp.ps1" -Probe "$env:RUNNER_TEMP/ownership-tests/Release/ownership-probe.exe" -ArtifactRoot "$env:RUNNER_TEMP/token-place-current-package-validation"
 
       # Hosted Windows is driverless, so the cu124 runtime cannot import without
       # nvcuda.dll. Issue #1555 reserves native GPU proof for a GPU runner.

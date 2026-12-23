@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import time
 import uuid
 
@@ -285,6 +286,104 @@ $persistedProduct = $view.Fetch().StringData(1)
     assert json.loads(result.stdout) == {"product": product, "package": code, "shutdown": "DisableShutdown"}
 
 
+def temporary_target_cases(packages, previous, output):
+    """Exercise real installer entry points only on a clean CI runner."""
+    import winreg
+
+    key = r"Software\token\token.place desktop"
+
+    def read_hint():
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as handle:
+                return winreg.QueryValueEx(handle, "")
+        except FileNotFoundError:
+            return None
+
+    def write_hint(value):
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, key, 0, winreg.KEY_SET_VALUE) as handle:
+            if value is None:
+                try:
+                    winreg.DeleteValue(handle, "")
+                except FileNotFoundError:
+                    pass
+            else:
+                winreg.SetValueEx(handle, "", 0, value[1], value[0])
+
+    def nsis(package, log, target=None):
+        command = subprocess.list2cmdline([str(package.path.resolve()), "/S"])
+        if target is not None:
+            command += f" /D={target.resolve()}"
+        return h._run(command, timeout=300, check=False, log_path=log)
+
+    def require_refusal(result):
+        assert result.returncode != 0 and "TOKEN_PLACE_TEMP_INSTALL_DIR:" in result.stdout
+
+    saved_hint = read_hint()
+    default = Path(os.environ["LOCALAPPDATA"]) / "token.place desktop"
+    assert not default.exists(), "fallback fixture cannot use a pre-existing default"
+    model = output / "temp-target-preserved-model.gguf"
+    model.write_bytes(b"temporary-target preservation fixture")
+    values = h.seeded_config_values()
+    values["model_path"] = str(model)
+    config = h.seed_config(values)
+    repo_root = str(Path(__file__).resolve().parents[2])
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+    from scripts.validate_windows_desktop_release_artifacts import nsis_recovery_directory
+
+    with nsis_recovery_directory("token-place-temp-target-") as (root, verify_cleanup):
+
+        def snapshot():
+            return (tree(root), h._authority_signature(h.capture_authority_snapshot()),
+                    config.read_bytes(), model.read_bytes(), read_hint())
+
+        def attempt(package, name, explicit=True):
+            log = output / f"{name}.log"
+            if package.kind == "msi":
+                return h.install(package, log, install_root=root)
+            return nsis(package, log, root / "app" if explicit else None)
+
+        try:
+            assert not h.inventory_registry_entries()
+            for kind in ("nsis", "msi"):
+                before = snapshot()
+                require_refusal(attempt(packages[kind], f"temp-explicit-{kind}"))
+                assert before == snapshot()
+                seed = attempt(previous[kind], f"temp-seed-{kind}")
+                assert seed.returncode == 0 and authority(root / "app", kind == "msi")
+                before = snapshot()
+                require_refusal(attempt(packages[kind], f"temp-registered-{kind}"))
+                assert before == snapshot()
+                if kind == "nsis":
+                    require_refusal(attempt(packages[kind], "temp-remembered-registered", explicit=False))
+                    assert before == snapshot()
+                h.uninstall_best_effort(output / f"temp-uninstall-{kind}.log")
+                h.verify_no_authority_remains()
+                assert config.read_bytes() == before[2] and model.read_bytes() == before[3]
+
+            # Stale hint alone can recover to the empty persistent default.
+            write_hint((str(root / "app"), winreg.REG_SZ))
+            before = tree(root), config.read_bytes(), model.read_bytes()
+            fallback = attempt(packages["nsis"], "temp-remembered-unowned", explicit=False)
+            assert fallback.returncode == 0 and authority(default, False)
+            assert before == (tree(root), config.read_bytes(), model.read_bytes())
+            h.uninstall_best_effort(output / "temp-fallback-uninstall.log")
+            h.verify_no_authority_remains()
+        finally:
+            primary = sys.exc_info()[1]
+            try:
+                h.uninstall_best_effort(output / "temp-final-cleanup.log")
+                h.verify_no_authority_remains()
+                write_hint(saved_hint)
+                assert read_hint() == saved_hint
+                verify_cleanup()
+                config.unlink(missing_ok=True)
+            except Exception as cleanup_exc:
+                if primary is None:
+                    raise
+                print(f"warning: temporary-target fixture cleanup also failed: {cleanup_exc}", file=sys.stderr)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     for name in ("nsis", "msi", "old-nsis", "old-msi", "version", "old-version", "build-id", "artifacts", "process-fixture"):
@@ -524,6 +623,8 @@ def main() -> None:
         h.verify_no_authority_remains()
         h.cleanup_install_directory(stale)
         h.cleanup_install_directory(fresh)
+
+    temporary_target_cases(packages, previous, output)
 
 
 if __name__ == "__main__":

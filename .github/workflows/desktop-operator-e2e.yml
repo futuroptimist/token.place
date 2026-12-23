@@ -198,10 +198,29 @@ jobs:
           if-no-files-found: warn
 
   desktop-operator-packaged-e2e-windows:
+    # This is the existing required check. Do not replace it with a matrix name.
+    if: ${{ always() }}
+    needs:
+      - desktop-windows-build
+      - desktop-windows-installer-scenarios
+      - desktop-windows-parity
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every Windows package and scenario job to pass
+        env:
+          BUILD: ${{ needs.desktop-windows-build.result }}
+          SCENARIOS: ${{ needs.desktop-windows-installer-scenarios.result }}
+          PARITY: ${{ needs.desktop-windows-parity.result }}
+        run: |
+          printf 'package=%s scenarios=%s parity=%s\n' "$BUILD" "$SCENARIOS" "$PARITY"
+          test "$BUILD" = success && test "$SCENARIOS" = success && test "$PARITY" = success
+
+  desktop-windows-build:
     runs-on: windows-latest
-    # Packaging plus the full installer matrix consumed 73 minutes in run 39893766232.
-    # Keep time for parity/CUDA checks without reducing scenarios or assertions.
     timeout-minutes: 90
+    outputs:
+      installers: ${{ steps.stage.outputs.name }}
+      predecessor: ${{ steps.predecessor.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
 
@@ -284,7 +303,119 @@ jobs:
         working-directory: desktop-tauri
         run: npm run tauri build -- --target x86_64-pc-windows-msvc --bundles nsis,msi
 
+      - name: Pin one stable predecessor tag for all scenarios
+        id: predecessor
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (Get-Content 'desktop-tauri/package.json' -Raw | ConvertFrom-Json).version
+          $releases = gh release list --repo futuroptimist/token.place --limit 100 --json tagName,isDraft,isPrerelease | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $previous = @($releases | Where-Object {
+            -not $_.isDraft -and -not $_.isPrerelease -and
+            $_.tagName -match '^desktop-v[0-9]+\.[0-9]+\.[0-9]+$' -and
+            [version]($_.tagName -replace '^desktop-v', '') -lt [version]$version
+          } | Sort-Object { [version]($_.tagName -replace '^desktop-v', '') } -Descending)[0]
+          if (-not $previous) { throw 'No stable predecessor desktop release found.' }
+          "tag=$($previous.tagName)" >> $env:GITHUB_OUTPUT
+
+      - name: Stage exact-checkout installer pair and digests
+        id: stage
+        shell: pwsh
+        run: |
+          $bundle = 'desktop-tauri/src-tauri/target/x86_64-pc-windows-msvc/release/bundle'
+          $nsis = @(Get-ChildItem "$bundle/nsis" -Filter '*-setup.exe' -File)
+          $msi = @(Get-ChildItem "$bundle/msi" -Filter '*.msi' -File)
+          if ($nsis.Count -ne 1 -or $msi.Count -ne 1) { throw 'Expected one EXE and one MSI.' }
+          $buildId = (git rev-parse --short=12 HEAD).Trim()
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve build ID.' }
+          $sha = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $sha -cne $env:GITHUB_SHA) { throw 'Checkout SHA mismatch.' }
+          $dir = Join-Path $env:RUNNER_TEMP 'token-place-current-installers'
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          $files = @{}
+          foreach ($file in @($nsis[0], $msi[0])) {
+            Copy-Item -LiteralPath $file.FullName -Destination $dir
+            $files[$file.Name] = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+          }
+          @{
+            sha = $sha
+            buildId = $buildId
+            version = (Get-Content 'desktop-tauri/package.json' -Raw | ConvertFrom-Json).version
+            files = $files
+          } | ConvertTo-Json -Depth 3 | Set-Content -Encoding utf8 (Join-Path $dir 'checkout.json')
+          "name=desktop-windows-installers-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_OUTPUT
+
+      - name: Upload the checked installer pair
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.stage.outputs.name }}
+          path: ${{ runner.temp }}/token-place-current-installers/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
+
+  desktop-windows-installer-scenarios:
+    needs: desktop-windows-build
+    runs-on: windows-latest
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [identity, transitions, coexistence]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r config/requirements_codex_verification.txt
+
+      - name: Require the package job's artifact name
+        env:
+          INSTALLERS: ${{ needs.desktop-windows-build.outputs.installers }}
+        run: |
+          if ($env:INSTALLERS -notmatch "^desktop-windows-installers-$env:GITHUB_RUN_ID-[0-9]+$") {
+            throw 'Missing exact-run installer artifact name.'
+          }
+
+      - name: Download exact-checkout installer pair
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.desktop-windows-build.outputs.installers }}
+          path: ${{ runner.temp }}/token-place-current-installers
+
+      - name: Verify installer identities and digests before running any installer
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'token-place-current-installers'
+          $metadata = Get-Content -LiteralPath (Join-Path $dir 'checkout.json') -Raw | ConvertFrom-Json -AsHashtable
+          $buildId = (git rev-parse --short=12 HEAD).Trim()
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve build ID.' }
+          $sha = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $sha -cne $env:GITHUB_SHA -or $sha -cne $metadata.sha) { throw 'Checkout SHA mismatch.' }
+          $version = (Get-Content 'desktop-tauri/package.json' -Raw | ConvertFrom-Json).version
+          if ($metadata.buildId -cne $buildId -or $metadata.version -cne $version) { throw 'Installer build metadata mismatch.' }
+          $nsis = @(Get-ChildItem -LiteralPath $dir -Filter '*-setup.exe' -File)
+          $msi = @(Get-ChildItem -LiteralPath $dir -Filter '*.msi' -File)
+          if ($nsis.Count -ne 1 -or $msi.Count -ne 1 -or $metadata.files.Count -ne 2) { throw 'Expected one EXE and one MSI.' }
+          foreach ($file in @($nsis[0], $msi[0])) {
+            $actual = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+            if ($actual -cne $metadata.files[$file.Name]) { throw "Installer digest mismatch: $($file.Name)" }
+          }
+          "CURRENT_WINDOWS_NSIS=$($nsis[0].FullName)" >> $env:GITHUB_ENV
+          "CURRENT_WINDOWS_MSI=$($msi[0].FullName)" >> $env:GITHUB_ENV
+          "CURRENT_WINDOWS_BUILD_ID=$($metadata.buildId)" >> $env:GITHUB_ENV
+          "CURRENT_WINDOWS_VERSION=$($metadata.version)" >> $env:GITHUB_ENV
+
       - name: Test native ownership policy with disposable paths
+        if: matrix.scenario == 'coexistence'
         shell: pwsh
         run: |
           cmake -S desktop-tauri/src-tauri/installers -B "${{ runner.temp }}/ownership-tests" -A x64
@@ -297,72 +428,98 @@ jobs:
       # Hosted Windows is driverless, so the cu124 runtime cannot import without
       # nvcuda.dll. Issue #1555 reserves native GPU proof for a GPU runner.
       - name: Validate installed structural CPU smoke and package identity
+        if: matrix.scenario == 'identity'
         shell: pwsh
         run: |
-          $installers = @(Get-ChildItem 'desktop-tauri/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis' -Filter '*-setup.exe' -File)
-          if ($installers.Count -ne 1) { throw "Expected exactly one current-head NSIS installer, found $($installers.Count)." }
-          $version = (Get-Content 'desktop-tauri/package.json' -Raw | ConvertFrom-Json).version
-          $buildId = (git rev-parse --short=12 HEAD).Trim()
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Reproduce the release flow: static NSIS extraction leaves a remembered
           # temporary /D destination even after uninstall. The identity harness
           # must explicitly select its own durable installation directory.
-          python -c "import sys; from pathlib import Path; from scripts import validate_windows_desktop_release_artifacts as v; v.validate_artifact(Path(sys.argv[1]), sys.argv[2], 'NSIS', v._load_json(v.MANIFEST))" $installers[0].FullName $version
+          python -c "import sys; from pathlib import Path; from scripts import validate_windows_desktop_release_artifacts as v; v.validate_artifact(Path(sys.argv[1]), sys.argv[2], 'NSIS', v._load_json(v.MANIFEST))" $env:CURRENT_WINDOWS_NSIS $env:CURRENT_WINDOWS_VERSION
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python desktop-tauri/scripts/test_windows_installer_identity.py `
-            --pr-current-windows-nsis $installers[0].FullName `
-            --expected-version $version `
-            --expected-build-id $buildId `
+            --pr-current-windows-nsis $env:CURRENT_WINDOWS_NSIS `
+            --expected-version $env:CURRENT_WINDOWS_VERSION `
+            --expected-build-id $env:CURRENT_WINDOWS_BUILD_ID `
             --artifact-dir "$env:RUNNER_TEMP/token-place-current-package-validation"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Validate same-format upgrades and cross-format refusals
+      - name: Download prior stable installers for transition and coexistence scenarios
+        if: matrix.scenario != 'identity'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          PREDECESSOR_TAG: ${{ needs.desktop-windows-build.outputs.predecessor }}
         run: |
-          $version = (Get-Content 'desktop-tauri/package.json' -Raw | ConvertFrom-Json).version
-          $buildId = (git rev-parse --short=12 HEAD).Trim()
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $releases = gh release list --repo futuroptimist/token.place --limit 100 --json tagName,isDraft,isPrerelease | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $previous = @($releases | Where-Object {
-            -not $_.isDraft -and -not $_.isPrerelease -and
-            $_.tagName -match '^desktop-v[0-9]+\.[0-9]+\.[0-9]+$' -and
-            [version]($_.tagName -replace '^desktop-v', '') -lt [version]$version
-          } | Sort-Object { [version]($_.tagName -replace '^desktop-v', '') } -Descending)[0]
-          if (-not $previous) { throw 'No stable predecessor desktop release found.' }
-          $previousVersion = $previous.tagName -replace '^desktop-v', ''
+          if ($env:PREDECESSOR_TAG -notmatch '^desktop-v[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Missing pinned predecessor tag.' }
+          $previousVersion = $env:PREDECESSOR_TAG -replace '^desktop-v', ''
           $previousDir = Join-Path $env:RUNNER_TEMP 'token-place-previous-installers'
           New-Item -ItemType Directory -Path $previousDir | Out-Null
-          gh release download $previous.tagName --repo futuroptimist/token.place --dir $previousDir --pattern "*$previousVersion*.msi" --pattern "*$previousVersion*-setup.exe"
+          gh release download $env:PREDECESSOR_TAG --repo futuroptimist/token.place --dir $previousDir --pattern "*$previousVersion*.msi" --pattern "*$previousVersion*-setup.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $bundle = 'desktop-tauri/src-tauri/target/x86_64-pc-windows-msvc/release/bundle'
-          $nsis = @(Get-ChildItem "$bundle/nsis" -Filter '*-setup.exe' -File)
-          $msi = @(Get-ChildItem "$bundle/msi" -Filter '*.msi' -File)
           $oldNsis = @(Get-ChildItem $previousDir -Filter '*-setup.exe' -File)
           $oldMsi = @(Get-ChildItem $previousDir -Filter '*.msi' -File)
-          if ($nsis.Count -ne 1 -or $msi.Count -ne 1 -or $oldNsis.Count -ne 1 -or $oldMsi.Count -ne 1) { throw 'Expected exactly one installer of each kind/version.' }
+          if ($oldNsis.Count -ne 1 -or $oldMsi.Count -ne 1) { throw 'Expected exactly one installer of each kind from the predecessor.' }
+          "PREVIOUS_WINDOWS_NSIS=$($oldNsis[0].FullName)" >> $env:GITHUB_ENV
+          "PREVIOUS_WINDOWS_MSI=$($oldMsi[0].FullName)" >> $env:GITHUB_ENV
+          "PREVIOUS_WINDOWS_VERSION=$previousVersion" >> $env:GITHUB_ENV
+
+      - name: Validate same-format upgrades and cross-format refusals
+        if: matrix.scenario == 'transitions'
+        shell: pwsh
+        run: |
           $failed = @()
           # Each invocation checks initial cleanup convergence before installing.
           # Preserve both directions' evidence even when the first fails closed.
           foreach ($scenario in @('upgrade-nsis-to-nsis', 'refuse-unsafe-msi-predecessor', 'cross-nsis-to-msi', 'cross-msi-to-nsis')) {
             python desktop-tauri/scripts/test_windows_installer_identity.py `
-              --windows-nsis $nsis[0].FullName --windows-msi $msi[0].FullName `
-              --previous-windows-nsis $oldNsis[0].FullName --previous-windows-msi $oldMsi[0].FullName `
-              --previous-version $previousVersion --expected-version $version `
-              --expected-build-id $buildId --scenario $scenario `
+              --windows-nsis $env:CURRENT_WINDOWS_NSIS --windows-msi $env:CURRENT_WINDOWS_MSI `
+              --previous-windows-nsis $env:PREVIOUS_WINDOWS_NSIS --previous-windows-msi $env:PREVIOUS_WINDOWS_MSI `
+              --previous-version $env:PREVIOUS_WINDOWS_VERSION --expected-version $env:CURRENT_WINDOWS_VERSION `
+              --expected-build-id $env:CURRENT_WINDOWS_BUILD_ID --scenario $scenario `
               --artifact-dir "$env:RUNNER_TEMP/token-place-current-package-validation"
             if ($LASTEXITCODE -ne 0) { $failed += $scenario }
           }
           if ($failed.Count) { throw "Installer transition checks failed: $($failed -join ', ')" }
+
+      - name: Validate installer coexistence and preservation
+        if: matrix.scenario == 'coexistence'
+        shell: pwsh
+        run: |
           python desktop-tauri/scripts/test_windows_installer_coexistence.py `
-            --nsis $nsis[0].FullName --msi $msi[0].FullName `
-            --old-nsis $oldNsis[0].FullName --old-msi $oldMsi[0].FullName `
-            --old-version $previousVersion --version $version --build-id $buildId `
+            --nsis $env:CURRENT_WINDOWS_NSIS --msi $env:CURRENT_WINDOWS_MSI `
+            --old-nsis $env:PREVIOUS_WINDOWS_NSIS --old-msi $env:PREVIOUS_WINDOWS_MSI `
+            --old-version $env:PREVIOUS_WINDOWS_VERSION --version $env:CURRENT_WINDOWS_VERSION --build-id $env:CURRENT_WINDOWS_BUILD_ID `
             --process-fixture "${{ runner.temp }}/ownership-tests/Release/process-fixture.exe" `
             --artifacts "$env:RUNNER_TEMP/token-place-current-package-validation"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload current-package validation and preservation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-current-package-validation-windows-${{ matrix.scenario }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/token-place-current-package-validation/
+          if-no-files-found: warn
+
+
+  desktop-windows-parity:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r config/requirements_codex_verification.txt
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
 
       - name: Run shared desktop parity checks (Windows)
         run: python desktop-tauri/scripts/run_desktop_parity_checks.py
@@ -385,14 +542,6 @@ jobs:
           name: desktop-relay-operator-parity-logs-windows
           path: .desktop-e2e-logs/
           include-hidden-files: true
-          if-no-files-found: warn
-
-      - name: Upload current-package validation and preservation evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: desktop-current-package-validation-windows
-          path: ${{ runner.temp }}/token-place-current-package-validation/
           if-no-files-found: warn
 
 

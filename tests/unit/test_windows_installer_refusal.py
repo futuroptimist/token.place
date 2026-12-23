@@ -794,4 +794,11 @@ def test_live_unc_fixture_is_hosted_loopback_only_and_failure_is_not_a_skip():
     assert fixture.index("Remove-SmbMapping") < fixture.index("Remove-SmbShare") < fixture.index("Remove-Item -LiteralPath $root")
     assert "if ($primary) { throw $primary }" in fixture
     assert "if ($issues.Count) { throw" in fixture
+    statements = [line.strip() for line in fixture.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    assert statements[-3:] == [
+        "if ($primary) { throw $primary }",
+        "if ($issues.Count) { throw 'Disposable SMB fixture cleanup could not be verified.' }",
+        "exit 0",
+    ]
+    assert statements.count("exit 0") == 1
     assert "continue-on-error" not in workflow.split("Test UNC TEMP ownership on a disposable loopback share", 1)[1].split("- name:", 1)[0]

@@ -123,3 +123,6 @@ finally {
 }
 if ($primary) { throw $primary }
 if ($issues.Count) { throw 'Disposable SMB fixture cleanup could not be verified.' }
+
+# Expected native refusals leave LASTEXITCODE nonzero; only verified success reaches here.
+exit 0

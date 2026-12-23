@@ -1,0 +1,2 @@
+# PyPI sdist for the matching app requirements.txt pin.
+llama-cpp-python==0.3.32 --hash=sha256:b06502361770f82eb08b7f1a192eb084b9ead2b88fe32cda8c397a2782eabde6

@@ -9,14 +9,20 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  linux-run-all-tests:
-    name: Linux run_all_tests.sh
+  linux-test-shards:
+    name: Linux run_all_tests.sh (${{ matrix.suite }})
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [unit, remaining]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
       contents: read
     env:
       TEST_COVERAGE: '1'
+      TOKENPLACE_TEST_SUITE: ${{ matrix.suite }}
+      TOKENPLACE_REQUIRE_REAL_E2E: '1'
       TOKENPLACE_REAL_E2E_MODEL_PATH: ${{ github.workspace }}/.ci-models/stories15M-q4_0.gguf
     steps:
       - uses: actions/checkout@v4
@@ -35,17 +41,40 @@ jobs:
           cache: 'npm'
           cache-dependency-path: package-lock.json
 
-      - name: Validate dependency compatibility
-        run: python scripts/validate_dependencies.py
-
-      - name: Install Python dependencies
+      - name: Identify the Linux native wheel build
+        id: native_key
         env:
+          CMAKE_ARGS: '-DGGML_NATIVE=OFF'
+        run: |
+          key="$(python scripts/ci_llama_wheel.py key)"
+          printf 'key=%s\n' "$key" >> "$GITHUB_OUTPUT"
+
+      - name: Restore exact Linux native wheel
+        id: native_restore
+        if: steps.native_key.outputs.key != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/tokenplace-native-wheel
+          key: ${{ steps.native_key.outputs.key }}
+
+      - name: Install and validate isolated Python dependencies
+        env:
+          WHEEL_KEY: ${{ steps.native_key.outputs.key }}
+          WHEEL_CACHE_HIT: ${{ steps.native_restore.outputs.cache-hit }}
           # Match CI's CPU-portable source build instead of restoring a wheel
           # tuned for a different hosted runner's instruction set.
           CMAKE_ARGS: '-DGGML_NATIVE=OFF'
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install --no-cache-dir --no-binary=llama-cpp-python -r requirements.txt
+          set -euo pipefail
+          ci_venv="$(mktemp -d "$RUNNER_TEMP/tokenplace-python.XXXXXX")"
+          python -m venv "$ci_venv"
+          "$ci_venv/bin/python" -m pip install --upgrade pip
+          python scripts/ci_llama_wheel.py install --python "$ci_venv/bin/python" \
+            --restore "$RUNNER_TEMP/tokenplace-native-wheel" \
+            --output "$RUNNER_TEMP/tokenplace-native-wheel-built" \
+            --expected-key "$WHEEL_KEY" --cache-hit "$WHEEL_CACHE_HIT"
+          "$ci_venv/bin/python" scripts/validate_dependencies.py --installed
+          printf '%s\n' "$ci_venv/bin" >> "$GITHUB_PATH"
 
       - name: Install Valkey server
         run: |
@@ -93,7 +122,7 @@ jobs:
               echo ""
               echo "\`./run_all_tests.sh\` exited with status $status. Open this job's log or the uploaded run_all_tests log artifact for details."
               echo ""
-              echo "The job is intentionally red because run_all_tests.sh is the visible PR signal."
+              echo "A failed shard fails the required Linux suite check."
             } >> "$GITHUB_STEP_SUMMARY"
             exit "$status"
           fi
@@ -103,14 +132,94 @@ jobs:
             echo "\`./run_all_tests.sh\` executed successfully with TOKENPLACE_REAL_E2E_MODEL_PATH=$TOKENPLACE_REAL_E2E_MODEL_PATH."
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Prepare exact-head shard coverage
+        run: |
+          set -euo pipefail
+          test -s .coverage
+          mkdir shard-coverage
+          mv .coverage shard-coverage/data
+          git rev-parse HEAD > shard-coverage/source
+          printf '%s\n' "$GITHUB_WORKSPACE" > shard-coverage/workspace
+          python -c 'import coverage; print(coverage.__version__)' > shard-coverage/version
+
+      - name: Upload exact-head shard coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-test-coverage-${{ matrix.suite }}-${{ github.run_attempt }}
+          path: shard-coverage/
+          if-no-files-found: error
+
       - name: Upload run_all_tests.sh log on failure
         if: ${{ failure() && steps.run_all_tests.conclusion == 'failure' }}
         uses: actions/upload-artifact@v4
         with:
-          name: linux-run-all-tests-log
+          name: linux-run-all-tests-log-${{ matrix.suite }}-${{ github.run_attempt }}
           path: run_all_tests.log
           if-no-files-found: error
 
+
+  # Keep the existing required check name and job ID: success requires both
+  # shards and the full combined coverage report, never a skipped shard.
+  linux-run-all-tests:
+    name: Linux run_all_tests.sh
+    needs: linux-test-shards
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Require both Linux shards to succeed
+        env:
+          SHARD_RESULT: ${{ needs.linux-test-shards.result }}
+        run: test "$SHARD_RESULT" = success
+
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Download unit shard coverage
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-test-coverage-unit-${{ github.run_attempt }}
+          path: shard-coverage/unit
+
+      - name: Download remaining shard coverage
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-test-coverage-remaining-${{ github.run_attempt }}
+          path: shard-coverage/remaining
+
+      - name: Verify and combine both shard reports
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          test "$sha" = "$GITHUB_SHA"
+          for suite in unit remaining; do
+            dir="shard-coverage/$suite"
+            test "$(cat "$dir/source")" = "$sha"
+            test "$(cat "$dir/workspace")" = "$GITHUB_WORKSPACE"
+            test -s "$dir/data"
+            mv "$dir/data" ".coverage.$suite"
+          done
+          version="$(cat shard-coverage/unit/version)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$version" = "$(cat shard-coverage/remaining/version)"
+          python -m pip install "coverage==$version"
+          python -m coverage combine .coverage.unit .coverage.remaining
+          python -m coverage xml -o coverage.xml
+          test -s coverage.xml
+          printf 'Both Linux test shards passed for %s; combined coverage generated.\n' "$sha" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload combined Linux coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-test-coverage-combined-${{ github.run_attempt }}
+          path: coverage.xml
+          if-no-files-found: error
 
   macos-metal-change-detector:
     name: Detect macOS Metal bootstrap changes

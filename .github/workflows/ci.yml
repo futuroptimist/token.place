@@ -47,18 +47,54 @@ jobs:
           echo "Cgroup configuration updated. Reboot runner and re-run job." >> "$GITHUB_STEP_SUMMARY"
           echo "Cgroup configuration updated. Hosted CI cannot reboot in-job, so this run must fail instead of skipping run_all_tests.sh." >&2
           exit 1
-      - name: Validate dependency compatibility
-        run: python scripts/validate_dependencies.py
-        if: steps.prep.outputs.rc != '2'
-      - name: Install Python dependencies
+      - name: Identify the Linux native wheel build
+        id: native_key
         if: steps.prep.outputs.rc != '2'
         env:
+          CMAKE_ARGS: '-DGGML_NATIVE=OFF'
+        run: |
+          key="$(python scripts/ci_llama_wheel.py key)"
+          printf 'key=%s\n' "$key" >> "$GITHUB_OUTPUT"
+
+      - name: Restore exact Linux native wheel
+        id: native_restore
+        if: steps.prep.outputs.rc != '2' && steps.native_key.outputs.key != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/tokenplace-native-wheel
+          key: ${{ steps.native_key.outputs.key }}
+
+      - name: Install and validate isolated Python dependencies
+        id: python_setup
+        if: steps.prep.outputs.rc != '2'
+        env:
+          WHEEL_KEY: ${{ steps.native_key.outputs.key }}
+          WHEEL_CACHE_HIT: ${{ steps.native_restore.outputs.cache-hit }}
           # Hosted runners can have different CPU instruction sets. Do not reuse
           # a native-tuned llama.cpp wheel built on another runner.
           CMAKE_ARGS: '-DGGML_NATIVE=OFF'
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install --no-cache-dir --no-binary=llama-cpp-python -r requirements.txt
+          set -euo pipefail
+          ci_venv="$(mktemp -d "$RUNNER_TEMP/tokenplace-python.XXXXXX")"
+          python -m venv "$ci_venv"
+          "$ci_venv/bin/python" -m pip install --upgrade pip
+          save=()
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
+            save+=(--save)
+          fi
+          python scripts/ci_llama_wheel.py install --python "$ci_venv/bin/python" \
+            --restore "$RUNNER_TEMP/tokenplace-native-wheel" \
+            --output "$RUNNER_TEMP/tokenplace-native-wheel-built" \
+            --expected-key "$WHEEL_KEY" --cache-hit "$WHEEL_CACHE_HIT" "${save[@]}"
+          "$ci_venv/bin/python" scripts/validate_dependencies.py --installed
+          printf '%s\n' "$ci_venv/bin" >> "$GITHUB_PATH"
+          if [[ -f "$RUNNER_TEMP/tokenplace-native-wheel-built/receipt.json" ]]; then
+            if [[ -e "$RUNNER_TEMP/tokenplace-native-wheel" || -L "$RUNNER_TEMP/tokenplace-native-wheel" ]]; then
+              mv -T -- "$RUNNER_TEMP/tokenplace-native-wheel" "$RUNNER_TEMP/tokenplace-native-wheel-rejected"
+            fi
+            mv -T -- "$RUNNER_TEMP/tokenplace-native-wheel-built" "$RUNNER_TEMP/tokenplace-native-wheel"
+            echo 'save=true' >> "$GITHUB_OUTPUT"
+          fi
       - name: Install Valkey integration-test server
         if: steps.prep.outputs.rc != '2'
         run: |
@@ -207,6 +243,13 @@ jobs:
         uses: codecov/codecov-action@v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
+
+      - name: Save verified Linux native wheel from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.python_setup.outputs.save == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/tokenplace-native-wheel
+          key: ${{ steps.native_key.outputs.key }}
 
       - name: Summarize workflow errors
         if: always()

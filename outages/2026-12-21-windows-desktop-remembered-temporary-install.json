@@ -1,0 +1,8 @@
+{
+  "date": "2026-12-21",
+  "slug": "windows-desktop-remembered-temporary-install",
+  "summary": "The unpublished Windows v0.1.25 NSIS candidate reused a remembered temporary installation directory; the bundled runtime correctly refused to start.",
+  "impact": "Windows device acceptance failed at Start Operator. The previous durable v0.1.17 executable remained unchanged; no production outage or published v0.1.25 release was observed.",
+  "fix": "Pending. Reject temporary targets before installer mutations, preserve ownership checks and user data, and verify the remembered-path scenario and a durable launch on physical Windows before rebuilding a candidate.",
+  "lessons": "A test harness that explicitly selects a safe path does not cover installer path inheritance. Packaging success and device migration are separate evidence."
+}

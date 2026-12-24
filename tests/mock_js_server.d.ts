@@ -4,4 +4,4 @@ export interface MockServer {
   stop(): Promise<void>;
 }
 
-export function startMockServer(): Promise<MockServer>;
+export function startMockServer(options?: { responsePlaintext?: string }): Promise<MockServer>;

@@ -77,7 +77,7 @@ Some tests (particularly Playwright tests) require additional setup or running s
 ## Prerequisites for All Tests
 
 1. Python 3.11 or higher
-2. Node.js 18 or higher
+2. Node.js 24 LTS (select the version pinned in [`.nvmrc`](../.nvmrc))
 3. Playwright browsers installed (if running Playwright tests)
    ```bash
    python -m playwright install

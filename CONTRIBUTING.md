@@ -49,11 +49,10 @@ The Windows commands pass the version explicitly because nvm-windows does not re
 
 The root [`.nvmrc`](.nvmrc) is also used by Dependabot's npm updater. A supported Node
 version lets the updater run npm with transitive dependency release-age filtering.
-The root package's declared Node.js compatibility floor and the desktop build
-workflows' explicit runtime pins are separate from this tooling pin. The root
+The root package targets Node.js 24 LTS, starting at the pinned version. The root
 [CI workflow](.github/workflows/ci.yml) and
-[PR test workflow](.github/workflows/run-all-tests-pr.yml) still select Node.js 20
-for their JavaScript checks; the `.nvmrc` change does not alter those jobs.
+[PR test workflow](.github/workflows/run-all-tests-pr.yml) use `.nvmrc` for their
+JavaScript checks. Desktop build workflows keep their own explicit runtime pins.
 
 ### Setting up the development environment
 

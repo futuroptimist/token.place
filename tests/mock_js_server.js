@@ -66,7 +66,7 @@ function decryptRequestBody(body, serverPrivateKey) {
     return plaintext;
 }
 
-async function startMockServer() {
+async function startMockServer({ responsePlaintext } = {}) {
     const serverCrypt = new JSEncrypt({ default_key_size: 2048 });
     serverCrypt.getKey();
     const serverPrivateKey = serverCrypt.getPrivateKey();
@@ -120,7 +120,7 @@ async function startMockServer() {
                             content: `Mock response: ${userMessage}`
                         };
                         const encryptedResponse = encryptForClient(
-                            JSON.stringify(responsePayload),
+                            responsePlaintext ?? JSON.stringify(responsePayload),
                             parsed.client_public_key
                         );
 

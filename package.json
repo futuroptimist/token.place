@@ -30,7 +30,7 @@
   "author": "",
   "license": "MIT",
   "engines": {
-    "node": ">=18"
+    "node": "^24.24.0"
   },
   "bugs": {
     "url": "https://github.com/futuroptimist/token.place/issues"
@@ -40,18 +40,18 @@
     "crypto-js": "^4.2.0",
     "jsencrypt": "^3.5.4",
     "mocha": "^11.7.4",
-    "openai": "^3.2.1",
-    "selenium-webdriver": "^4.35.0"
+    "openai": "^7.77.0",
+    "selenium-webdriver": "^4.55.0"
   },
   "devDependencies": {
-    "@eslint/js": "^9.13.0",
+    "@eslint/js": "^10.0.1",
     "@types/crypto-js": "^4.2.2",
     "@types/node": "^22.18.11",
-    "@typescript-eslint/eslint-plugin": "^8.46.2",
-    "@typescript-eslint/parser": "^8.46.3",
-    "eslint": "^9.13.0",
+    "@typescript-eslint/eslint-plugin": "^8.76.0",
+    "@typescript-eslint/parser": "^8.76.0",
+    "eslint": "^10.17.0",
     "globals": "^15.14.0",
-    "playwright": "^1.56.1",
+    "playwright": "^1.66.1",
     "ts-node": "^10.9.2",
     "typescript": "^5.9.3"
   }

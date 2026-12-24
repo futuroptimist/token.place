@@ -40,7 +40,7 @@
     "crypto-js": "^4.2.0",
     "jsencrypt": "^3.5.4",
     "mocha": "^11.7.4",
-    "openai": "^7.77.0",
+    "openai": "^7.80.0",
     "selenium-webdriver": "^4.55.0"
   },
   "devDependencies": {

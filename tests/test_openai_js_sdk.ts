@@ -1,20 +1,15 @@
 import assert from 'node:assert';
 import process from 'node:process';
-import { Configuration, OpenAIApi } from 'openai';
+import OpenAI from 'openai';
 
 async function run(): Promise<void> {
   const baseUrl = process.env.TOKEN_PLACE_BASE_URL ?? 'http://localhost:5056/v1';
   const apiKey = process.env.TOKEN_PLACE_API_KEY ?? 'test';
   const model = process.env.TOKEN_PLACE_MODEL ?? 'gpt-5-chat-latest';
 
-  const configuration = new Configuration({
-    apiKey,
-    basePath: baseUrl,
-  });
+  const client = new OpenAI({ apiKey, baseURL: baseUrl });
 
-  const client = new OpenAIApi(configuration);
-
-  const response = await client.createChatCompletion({
+  const response = await client.chat.completions.create({
     model,
     messages: [
       { role: 'system', content: 'You are a cheerful assistant for DSPACE players.' },
@@ -22,7 +17,7 @@ async function run(): Promise<void> {
     ],
   });
 
-  const choices = response.data.choices ?? [];
+  const choices = response.choices ?? [];
   assert.ok(choices.length > 0, 'Expected at least one choice from the OpenAI SDK response');
 
   const message = choices[0]?.message;

@@ -36,6 +36,29 @@ async function runTokenPlaceClientTest(): Promise<void> {
   } finally {
     await server.stop();
   }
+
+  const malformedServer = await startMockServer({ responsePlaintext: 'not JSON' });
+  try {
+    const client = new TokenPlaceClient({
+      baseUrl: `${malformedServer.baseUrl}/v1`,
+      publicKeyPath: 'public-key',
+      chatCompletionsPath: 'chat/completions',
+    });
+    await client.initialize();
+    await assert.rejects(
+      client.createChatCompletion({ messages: [{ role: 'user', content: 'Malformed reply fixture' }] }),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.match(error.message, /^Failed to parse decrypted payload:/);
+        assert.ok(error.cause instanceof SyntaxError);
+        assert.ok(!Object.keys(error).includes('cause'), 'Cause must not be enumerable');
+        return true;
+      }
+    );
+    console.log('✅ Malformed encrypted reply preserves the original parse error');
+  } finally {
+    await malformedServer.stop();
+  }
 }
 
 if (require.main === module) {

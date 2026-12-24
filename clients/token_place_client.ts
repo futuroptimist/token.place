@@ -126,7 +126,7 @@ export class TokenPlaceClient {
     try {
       message = JSON.parse(decrypted) as ChatMessage;
     } catch (error) {
-      throw new Error(`Failed to parse decrypted payload: ${(error as Error).message}`);
+      throw new Error(`Failed to parse decrypted payload: ${(error as Error).message}`, { cause: error });
     }
 
     return {

@@ -30,14 +30,14 @@ packaging==25.0
 
 # Testing dependencies
 # IMPORTANT: Keep these versions compatible!
-# pytest-benchmark 5.1.0+ requires pytest>=8.1
+# pytest-benchmark 5.1.0+ requires pytest>=9.2.0
 # pytest-playwright 0.7.0+ supports pytest 8.x
-pytest>=8.1
+pytest>=9.2.0
 pytest-playwright==0.7.1  # Supports pytest 8.x, provides browser automation
 playwright>=1.40.0        # Required by pytest-playwright 0.7.0+
 pytest-cov                # Code coverage
 pytest-mock               # Mocking utilities
-pytest-benchmark==5.1.0   # Performance benchmarking, requires pytest>=8.1
+pytest-benchmark==5.1.0   # Performance benchmarking, requires pytest>=9.2.0
 PyYAML>=6.0
 pre-commit
 bandit>=1.7.9

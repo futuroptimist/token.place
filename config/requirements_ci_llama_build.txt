@@ -5,4 +5,4 @@ scikit-build-core==1.2.1
 packaging==25.0
 pathspec==0.12.1
 cmake==4.5.1
-ninja==1.13.0
+ninja==1.13.2
